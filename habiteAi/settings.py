@@ -48,6 +48,7 @@ INSTALLED_APPS = [
     'apps.properties',
     'apps.profile',
     'apps.bookings',
+    'apps.payments',
 ]
 
 MIDDLEWARE = [
@@ -156,3 +157,10 @@ MAILERS = {
         'BACKEND': 'django.core.mail.backends.console.EmailBackend',
     },
 }
+
+
+# Mercado Pago
+MERCADO_PAGO_ACCESS_TOKEN = config('MERCADO_PAGO_ACCESS_TOKEN', default='')
+MERCADO_PAGO_SPLIT_CONSENT_TEST_MODE = config(
+    'MERCADO_PAGO_SPLIT_CONSENT_TEST_MODE', default=True, cast=bool,
+)
