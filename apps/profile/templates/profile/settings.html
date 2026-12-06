@@ -17,6 +17,8 @@
             <p class="alert {% if message.level == DEFAULT_MESSAGE_LEVELS.SUCCESS %}theme-success{% else %}theme-primary{% endif %}" role="status">{{ message }}</p>
         {% endfor %}
 
+        <p class="mb-4"><a class="btn-outline theme-primary" href="{% url 'bookings:my_bookings' %}">Minhas reservas</a></p>
+
         <div class="profile-layout">
             <section class="profile-card" aria-labelledby="profile-title">
                 <div class="profile-identity">
