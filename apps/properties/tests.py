@@ -14,7 +14,7 @@ from django.test import Client, TestCase
 from django.urls import reverse
 from PIL import Image
 
-from .models import Property, PropertyAddress, PropertyImage
+from .models import Property, PropertyAddress, PropertyBookingSettings, PropertyImage
 from .services import create_property
 
 
@@ -42,13 +42,13 @@ class PropertyTests(TestCase):
             'area_m2': Decimal('32.50'),
         }
 
-    def test_creates_unfurnished_draft_linked_to_owner(self):
+    def test_creates_unfurnished_published_property_linked_to_owner(self):
         property_instance = Property(**self.property_data)
         property_instance.full_clean()
         property_instance.save()
 
         saved_property = self.owner.properties.get(pk=property_instance.pk)
-        self.assertEqual(saved_property.status, Property.Status.DRAFT)
+        self.assertEqual(saved_property.status, Property.Status.PUBLISHED)
         self.assertFalse(saved_property.is_furnished)
         self.assertEqual(saved_property.area_m2, Decimal('32.50'))
         self.assertEqual(saved_property.bedrooms, 0)
@@ -85,6 +85,107 @@ class PropertyTests(TestCase):
             self.owner.delete()
 
         self.assertTrue(self.owner.properties.filter(pk=property_instance.pk).exists())
+
+
+class PropertyBookingSettingsTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        owner = get_user_model().objects.create_user(username='proprietario')
+        cls.property_instance = Property.objects.create(
+            title='Apartamento no Centro',
+            description='Apartamento para locação.',
+            property_type=Property.Type.APARTMENT,
+            owner=owner,
+            max_guests=2,
+            bedrooms=1,
+            bathrooms=1,
+            beds=1,
+            area_m2=Decimal('45.00'),
+            status=Property.Status.PUBLISHED,
+        )
+        cls.booking_data = {
+            'property': cls.property_instance,
+            'nightly_rate': Decimal('149.90'),
+        }
+
+    def test_published_property_without_settings_is_visible_but_cannot_accept_requests(self):
+        self.assertFalse(self.property_instance.accepts_booking_requests)
+        response = self.client.get(reverse('property_detail', args=[self.property_instance.pk]))
+        self.assertContains(response, self.property_instance.title)
+
+    def test_creates_disabled_settings_with_defaults(self):
+        booking_settings = PropertyBookingSettings(**self.booking_data)
+        booking_settings.full_clean()
+        booking_settings.save()
+
+        saved_settings = self.property_instance.booking_settings
+        saved_settings.refresh_from_db()
+        self.assertEqual(saved_settings.nightly_rate, Decimal('149.90'))
+        self.assertEqual(saved_settings.currency, 'BRL')
+        self.assertEqual(saved_settings.min_nights, 1)
+        self.assertIsNone(saved_settings.max_nights)
+        self.assertFalse(saved_settings.is_enabled)
+        self.assertFalse(self.property_instance.accepts_booking_requests)
+
+    def test_only_published_property_with_enabled_settings_accepts_requests(self):
+        PropertyBookingSettings.objects.create(**self.booking_data, is_enabled=True)
+
+        for status in Property.Status:
+            with self.subTest(status=status):
+                self.property_instance.status = status
+                self.assertEqual(
+                    self.property_instance.accepts_booking_requests,
+                    status == Property.Status.PUBLISHED,
+                )
+
+    def test_accepts_maximum_nights_equal_to_minimum(self):
+        booking_settings = PropertyBookingSettings(**self.booking_data, min_nights=3, max_nights=3)
+        booking_settings.full_clean()
+        booking_settings.save()
+
+        self.assertEqual(self.property_instance.booking_settings.max_nights, 3)
+
+    def test_validates_rate_currency_and_night_counts(self):
+        invalid_fields = [
+            ('nightly_rate', Decimal('0.00')),
+            ('nightly_rate', Decimal('-1.00')),
+            ('nightly_rate', Decimal('10.001')),
+            ('currency', 'USD'),
+            ('min_nights', 0),
+            ('max_nights', 0),
+        ]
+        for field, value in invalid_fields:
+            with self.subTest(field=field, value=value):
+                booking_settings = PropertyBookingSettings(**{**self.booking_data, field: value})
+                with self.assertRaises(ValidationError) as error:
+                    booking_settings.full_clean()
+                self.assertIn(field, error.exception.message_dict)
+
+    def test_rejects_maximum_nights_below_minimum(self):
+        booking_settings = PropertyBookingSettings(**self.booking_data, min_nights=3, max_nights=2)
+
+        with self.assertRaisesMessage(
+            ValidationError, 'O máximo de noites deve ser igual ou maior que o mínimo.'
+        ):
+            booking_settings.full_clean()
+
+    def test_database_rejects_invalid_rates_and_night_limits(self):
+        invalid_values = [
+            {'nightly_rate': Decimal('0.00')},
+            {'nightly_rate': Decimal('-1.00')},
+            {'min_nights': 0},
+            {'min_nights': 3, 'max_nights': 2},
+        ]
+        for values in invalid_values:
+            with self.subTest(values=values):
+                with self.assertRaises(IntegrityError), transaction.atomic():
+                    PropertyBookingSettings.objects.create(**{**self.booking_data, **values})
+
+    def test_database_rejects_second_settings_for_the_same_property(self):
+        PropertyBookingSettings.objects.create(**self.booking_data)
+
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            PropertyBookingSettings.objects.create(**self.booking_data)
 
 
 class PropertyImageTests(TestCase):
@@ -269,7 +370,7 @@ class PropertyCreationTests(TestCase):
         self.assertRedirects(self.client.post(url, self.property_data), f'{login_url}?next={url}')
         self.assertFalse(Property.objects.exists())
 
-    def test_logged_in_user_can_create_own_draft(self):
+    def test_logged_in_user_can_publish_own_property(self):
         client = Client(enforce_csrf_checks=True)
         client.force_login(self.owner)
         url = reverse('property_create')
@@ -284,26 +385,37 @@ class PropertyCreationTests(TestCase):
                 'area_m2': '45,50',
                 'address-latitude': '-23,550520',
                 'address-longitude': '-46,633308',
+                'booking-nightly_rate': '149,90',
+                'booking-min_nights': '2',
+                'booking-max_nights': '14',
+                'booking-is_enabled': 'on',
                 'images': [png_upload('sala.png'), png_upload('quarto.png')],
                 'image_titles': [' Sala de estar ', ''],
                 'owner': self.other_user.pk,
-                'status': Property.Status.PUBLISHED,
+                'status': Property.Status.DRAFT,
                 'csrfmiddlewaretoken': client.cookies['csrftoken'].value,
             },
             follow=True,
         )
 
         self.assertRedirects(response, url)
-        self.assertContains(response, 'Imóvel cadastrado como rascunho.')
+        self.assertContains(response, 'Imóvel publicado.')
         property_instance = Property.objects.get()
         self.assertEqual(property_instance.owner, self.owner)
-        self.assertEqual(property_instance.status, Property.Status.DRAFT)
+        self.assertEqual(property_instance.status, Property.Status.PUBLISHED)
         self.assertEqual(property_instance.area_m2, Decimal('45.50'))
         self.assertTrue(property_instance.is_furnished)
         self.assertEqual(property_instance.address.postal_code, '01000-000')
         self.assertEqual(property_instance.address.country_code, 'BR')
         self.assertIsNone(property_instance.address.latitude)
         self.assertIsNone(property_instance.address.longitude)
+        booking_settings = property_instance.booking_settings
+        self.assertEqual(booking_settings.nightly_rate, Decimal('149.90'))
+        self.assertEqual(booking_settings.currency, 'BRL')
+        self.assertEqual(booking_settings.min_nights, 2)
+        self.assertEqual(booking_settings.max_nights, 14)
+        self.assertTrue(booking_settings.is_enabled)
+        self.assertTrue(property_instance.accepts_booking_requests)
         image_titles = dict(property_instance.images.values_list('image', 'title'))
         self.assertEqual(image_titles, {
             'properties/images/sala.png': 'Sala de estar',
@@ -333,6 +445,93 @@ class PropertyCreationTests(TestCase):
         self.assertEqual(property_instance.address.street, 'Rua Exemplo')
         self.assertIsNone(property_instance.address.latitude)
         self.assertFalse(property_instance.images.exists())
+        self.assertFalse(PropertyBookingSettings.objects.exists())
+
+    def test_renders_optional_booking_settings_step(self):
+        self.client.force_login(self.owner)
+        response = self.client.get(reverse('property_create'))
+
+        self.assertContains(response, 'Configuração de reservas')
+        for field in ('nightly_rate', 'min_nights', 'max_nights', 'is_enabled'):
+            self.assertContains(response, f'name="booking-{field}"')
+
+    def test_can_skip_booking_step_with_default_values(self):
+        self.client.force_login(self.owner)
+        url = reverse('property_create')
+        response = self.client.post(url, {
+            **self.property_data,
+            **self.address_data,
+            'booking-nightly_rate': '',
+            'booking-min_nights': '1',
+            'booking-max_nights': '',
+        })
+
+        self.assertRedirects(response, url)
+        self.assertEqual(Property.objects.count(), 1)
+        self.assertFalse(PropertyBookingSettings.objects.exists())
+
+    def test_saves_disabled_booking_settings_with_default_minimum(self):
+        self.client.force_login(self.owner)
+        url = reverse('property_create')
+        response = self.client.post(url, {
+            **self.property_data,
+            **self.address_data,
+            'booking-nightly_rate': '149,90',
+            'booking-min_nights': '',
+        })
+
+        self.assertRedirects(response, url)
+        booking_settings = Property.objects.get().booking_settings
+        self.assertEqual(booking_settings.nightly_rate, Decimal('149.90'))
+        self.assertEqual(booking_settings.min_nights, 1)
+        self.assertIsNone(booking_settings.max_nights)
+        self.assertFalse(booking_settings.is_enabled)
+
+    def test_requires_nightly_rate_when_enabling_or_setting_night_limits(self):
+        self.client.force_login(self.owner)
+        for field, value in [('is_enabled', 'on'), ('min_nights', '2'), ('max_nights', '14')]:
+            with self.subTest(field=field):
+                response = self.client.post(reverse('property_create'), {
+                    **self.property_data,
+                    **self.address_data,
+                    f'booking-{field}': value,
+                })
+
+                self.assertTrue(response.context['booking_form'].has_error('nightly_rate', 'required'))
+                self.assertFalse(Property.objects.exists())
+                self.assertFalse(PropertyBookingSettings.objects.exists())
+
+    def test_rejects_invalid_nightly_rate_in_the_booking_step(self):
+        self.client.force_login(self.owner)
+        for nightly_rate, error_code in [('0,00', 'min_value'), ('149,901', 'max_decimal_places')]:
+            with self.subTest(nightly_rate=nightly_rate):
+                response = self.client.post(reverse('property_create'), {
+                    **self.property_data,
+                    **self.address_data,
+                    'booking-nightly_rate': nightly_rate,
+                })
+
+                self.assertTrue(response.context['booking_form'].has_error('nightly_rate', error_code))
+                self.assertFalse(Property.objects.exists())
+                self.assertFalse(PropertyBookingSettings.objects.exists())
+
+    def test_shows_invalid_night_limits_in_the_booking_step(self):
+        self.client.force_login(self.owner)
+        response = self.client.post(reverse('property_create'), {
+            **self.property_data,
+            **self.address_data,
+            'booking-nightly_rate': '149,90',
+            'booking-min_nights': '5',
+            'booking-max_nights': '2',
+        })
+
+        self.assertFormError(
+            response.context['booking_form'], None, 'O máximo de noites deve ser igual ou maior que o mínimo.'
+        )
+        self.assertContains(response, 'data-step-error')
+        self.assertContains(response, 'value="149,90"')
+        self.assertFalse(Property.objects.exists())
+        self.assertFalse(PropertyBookingSettings.objects.exists())
 
     def test_rejects_incomplete_address_without_saving_uploaded_file(self):
         self.client.force_login(self.owner)
@@ -409,6 +608,7 @@ class PropertyCreationTests(TestCase):
                 {
                     **self.property_data,
                     **self.address_data,
+                    'booking-nightly_rate': '149,90',
                     'images': [png_upload('sala.png'), png_upload('quarto.png')],
                 },
             )
@@ -416,6 +616,7 @@ class PropertyCreationTests(TestCase):
         self.assertContains(response, 'Não foi possível salvar as fotos.')
         self.assertFalse(Property.objects.exists())
         self.assertFalse(PropertyAddress.objects.exists())
+        self.assertFalse(PropertyBookingSettings.objects.exists())
         self.assertFalse(PropertyImage.objects.exists())
         self.assertEqual(list(self.media_root.rglob('*.png')), [])
 
@@ -425,6 +626,18 @@ class PropertyCreationTests(TestCase):
 
         self.assertIn('max_guests', error.exception.message_dict)
         self.assertFalse(Property.objects.exists())
+
+    def test_service_rolls_back_invalid_booking_settings(self):
+        with self.assertRaises(ValidationError) as error:
+            create_property(
+                owner=self.owner,
+                booking_settings={'nightly_rate': Decimal('0.00')},
+                **self.property_data,
+            )
+
+        self.assertIn('nightly_rate', error.exception.message_dict)
+        self.assertFalse(Property.objects.exists())
+        self.assertFalse(PropertyBookingSettings.objects.exists())
 
 
 class PropertyManagementTests(TestCase):
@@ -442,7 +655,9 @@ class PropertyManagementTests(TestCase):
             'beds': 1,
             'area_m2': Decimal('45.50'),
         }
-        cls.own_property = Property.objects.create(title='Meu apartamento', owner=cls.owner, **shared_data)
+        cls.own_property = Property.objects.create(
+            title='Meu apartamento', owner=cls.owner, status=Property.Status.DRAFT, **shared_data,
+        )
         cls.other_property = Property.objects.create(title='Apartamento vizinho', owner=cls.other_user, **shared_data)
 
     def setUp(self):

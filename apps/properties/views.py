@@ -1,15 +1,27 @@
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
+from django.contrib.auth.views import redirect_to_login
 from django.core.exceptions import ValidationError
 from django.core.paginator import Paginator
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
+from django.utils import formats, timezone
 from django.views.decorators.http import require_http_methods, require_POST, require_safe
 from django.views.decorators.vary import vary_on_headers
 
+from apps.bookings.forms import BookingRequestForm
+from apps.bookings.models import Booking
+from apps.bookings.services import (
+    list_property_booking_requests,
+    pending_requests_by_property,
+    request_booking,
+    respond_to_booking_request,
+)
+
 from .forms import (
     PropertyAddressForm,
+    PropertyBookingSettingsForm,
     PropertyForm,
     PropertyImageEditForm,
     PropertyImagesForm,
@@ -51,13 +63,46 @@ def index(request):
     return render(request, 'index.html', context)
 
 
-@require_safe
+@require_http_methods(['GET', 'HEAD', 'POST'])
 def property_detail(request, property_id):
-    property_instance = get_object_or_404(search_published_properties(), pk=property_id)
+    property_instance = get_object_or_404(
+        search_published_properties().select_related('booking_settings'), pk=property_id,
+    )
+    detail_url = reverse('property_detail', args=[property_id])
+    booking_url = f'{detail_url}?reserva=1'
+    booking_post = request.method == 'POST'
+    can_book = property_instance.accepts_booking_requests and request.user.pk != property_instance.owner_id
+    booking_form = None
+    if booking_post and not can_book:
+        raise Http404
+    if booking_post and not request.user.is_authenticated:
+        return redirect_to_login(booking_url, reverse('account_login'))
+    if can_book:
+        booking_form = BookingRequestForm(
+            request.POST if booking_post else None,
+            max_guests=property_instance.max_guests,
+            today=timezone.localdate(),
+        )
+        if booking_post and booking_form.is_valid():
+            try:
+                booking = request_booking(property_id=property_id, guest=request.user, **booking_form.cleaned_data)
+            except ValidationError as error:
+                booking_form.add_error(None, error)
+            else:
+                total = formats.number_format(booking.total_amount(), decimal_pos=2, force_grouping=True)
+                messages.success(
+                    request,
+                    f'Pedido de reserva enviado. Total de R$ {total}. Aguarde a aprovação do anfitrião.',
+                )
+                return redirect(detail_url)
+
     return render(request, 'properties/property_detail.html', {
         'property': property_instance,
         'photos': [photo for photo in property_instance.images.all() if photo.image],
         'page_title': f'{property_instance.title} | HabiteAi',
+        'booking_form': booking_form,
+        'booking_url': booking_url,
+        'open_booking': booking_post or request.GET.get('reserva') == '1',
     })
 
 
@@ -67,17 +112,23 @@ def property_create(request):
     data = request.POST if request.method == 'POST' else None
     form = PropertyForm(data)
     address_form = PropertyAddressForm(data, prefix='address')
+    booking_form = PropertyBookingSettingsForm(data, prefix='booking')
     images_form = PropertyImagesForm(
         data,
         request.FILES if data is not None else None,
         image_titles=data.getlist('image_titles') if data is not None else (),
     )
 
-    if data is not None and all([form.is_valid(), address_form.is_valid(), images_form.is_valid()]):
+    forms = (form, address_form, booking_form, images_form)
+    if data is not None and all([property_form.is_valid() for property_form in forms]):
+        booking_settings = booking_form.cleaned_data
+        if booking_settings['nightly_rate'] is None:
+            booking_settings = None
         try:
             create_property(
                 owner=request.user,
                 address=address_form.cleaned_data,
+                booking_settings=booking_settings,
                 images=images_form.cleaned_data['images'],
                 image_titles=images_form.cleaned_data.get('image_titles'),
                 **form.cleaned_data,
@@ -87,12 +138,13 @@ def property_create(request):
         except OSError:
             images_form.add_error('images', 'Não foi possível salvar as fotos. Tente novamente.')
         else:
-            messages.success(request, 'Imóvel cadastrado como rascunho.')
+            messages.success(request, 'Imóvel publicado.')
             return redirect('property_create')
 
     return render(request, 'properties/property_form.html', {
         'form': form,
         'address_form': address_form,
+        'booking_form': booking_form,
         'images_form': images_form,
         'reselect_images': bool(request.FILES),
     })
@@ -101,8 +153,10 @@ def property_create(request):
 @login_required
 @require_safe
 def my_properties(request):
-    properties = list_owner_properties(owner=request.user)
-    return render(request, 'properties/my_properties.html', {'properties': properties})
+    return render(request, 'properties/my_properties.html', {
+        'properties': list_owner_properties(owner=request.user),
+        'booking_notifications': pending_requests_by_property(owner=request.user),
+    })
 
 
 @login_required
@@ -123,12 +177,34 @@ def property_manage(request, property_id):
         messages.success(request, 'Disponibilidade atualizada.')
         return redirect('property_manage', property_id=property_id)
 
+    booking_requests = list(list_property_booking_requests(property_instance=property_instance))
     return render(request, 'properties/property_manage.html', {
         'property': property_instance,
         'status_form': status_form,
         'edit_form': PropertyForm(instance=property_instance),
         'edit_images_form': PropertyImagesForm(),
+        'booking_requests': booking_requests,
+        'pending_booking_count': sum(booking.awaiting_response for booking in booking_requests),
     })
+
+
+@login_required
+@require_POST
+def property_booking_respond(request, property_id, booking_id):
+    status = request.POST.get('status')
+    try:
+        respond_to_booking_request(owner=request.user, property_id=property_id, booking_id=booking_id, status=status)
+    except (Property.DoesNotExist, Booking.DoesNotExist) as error:
+        raise Http404 from error
+    except ValidationError as error:
+        messages.error(request, error.messages[0])
+    else:
+        if status == Booking.Status.CONFIRMED:
+            messages.success(request, 'Reserva confirmada.')
+        else:
+            messages.success(request, 'Pedido de reserva recusado.')
+
+    return redirect(reverse('property_manage', args=[property_id], fragment='pedidos-de-reserva'))
 
 
 @login_required

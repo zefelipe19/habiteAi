@@ -48,7 +48,7 @@ class Property(models.Model):
     )
     is_furnished = models.BooleanField('mobiliado', default=False)
     status = models.CharField(
-        'status', max_length=12, choices=Status.choices, default=Status.DRAFT
+        'status', max_length=12, choices=Status.choices, default=Status.PUBLISHED
     )
 
     class Meta:
@@ -67,6 +67,64 @@ class Property(models.Model):
 
     def __str__(self):
         return self.title
+
+    @property
+    def accepts_booking_requests(self):
+        if self.status != self.Status.PUBLISHED:
+            return False
+
+        booking_settings = getattr(self, 'booking_settings', None)
+        return booking_settings is not None and booking_settings.is_enabled
+
+
+class PropertyBookingSettings(models.Model):
+    property = models.OneToOneField(
+        Property,
+        on_delete=models.CASCADE,
+        related_name='booking_settings',
+        verbose_name='imóvel',
+    )
+    nightly_rate = models.DecimalField(
+        'valor da diária',
+        max_digits=10,
+        decimal_places=2,
+        validators=[MinValueValidator(Decimal('0.01'))],
+    )
+    currency = models.CharField(
+        'moeda', max_length=3, choices=[('BRL', 'Real brasileiro')], default='BRL'
+    )
+    min_nights = models.PositiveSmallIntegerField(
+        'mínimo de noites', default=1, validators=[MinValueValidator(1)]
+    )
+    max_nights = models.PositiveSmallIntegerField(
+        'máximo de noites', null=True, blank=True, validators=[MinValueValidator(1)]
+    )
+    is_enabled = models.BooleanField('aceita pedidos de reserva', default=False)
+
+    class Meta:
+        verbose_name = 'configuração de reservas do imóvel'
+        verbose_name_plural = 'configurações de reservas dos imóveis'
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(nightly_rate__gte=Decimal('0.01')),
+                name='property_booking_nightly_rate_positive',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(min_nights__gte=1),
+                name='property_booking_min_nights_at_least_one',
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(max_nights__isnull=True)
+                    | models.Q(max_nights__gte=models.F('min_nights'))
+                ),
+                name='property_booking_max_nights_gte_min',
+                violation_error_message='O máximo de noites deve ser igual ou maior que o mínimo.',
+            ),
+        ]
+
+    def __str__(self):
+        return f'Configuração de reservas de {self.property}'
 
 
 class PropertyImage(models.Model):

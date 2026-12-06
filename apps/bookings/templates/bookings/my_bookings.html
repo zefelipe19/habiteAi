@@ -1,0 +1,81 @@
+{% extends 'base.html' %}
+{% load static %}
+
+{% block seo %}
+    <title>Minhas reservas | HabiteAi</title>
+{% endblock seo %}
+
+{% block extra_head %}
+    {{ block.super }}
+    <link rel="stylesheet" href="{% static 'profile/settings.css' %}">
+{% endblock extra_head %}
+
+{% block content %}
+    <div class="profile-page">
+        <h1>Minhas reservas</h1>
+        <nav class="d-flex flex-wrap gap-2 mb-4" aria-label="Filtrar reservas">
+            {% url 'bookings:my_bookings' as bookings_url %}
+            {% for value, label in booking_filters %}
+                <a class="{% if value == selected_status %}btn-solid{% else %}btn-outline{% endif %} theme-primary"
+                   href="{{ bookings_url }}{% if value %}?status={{ value }}{% endif %}"
+                   {% if value == selected_status %}aria-current="page"{% endif %}>{{ label }}</a>
+            {% endfor %}
+        </nav>
+
+        {% if page_obj.object_list %}
+            <ul class="list-unstyled d-grid gap-3 mb-0">
+                {% for booking in page_obj %}
+                    <li class="profile-card">
+                        <div class="d-flex flex-wrap align-items-baseline justify-content-between gap-2 mb-2">
+                            <h2 class="mb-0">
+                                {% if booking.property.status == 'published' %}
+                                    <a href="{% url 'property_detail' booking.property_id %}">{{ booking.property.title }}</a>
+                                {% else %}
+                                    {{ booking.property.title }}
+                                {% endif %}
+                            </h2>
+                            <p class="fw-semibold mb-0">
+                                {% if booking.guest_status == 'finalizadas' and booking.status == 'confirmed' %}
+                                    Estadia concluída
+                                {% elif booking.guest_status == 'finalizadas' and booking.status == 'pending' %}
+                                    Pedido expirado
+                                {% else %}
+                                    {{ booking.get_status_display }}
+                                {% endif %}
+                            </p>
+                        </div>
+                        {% with address=booking.property.address %}
+                            {% if address %}<p class="mb-2">{{ address.city }} · {{ address.state }}</p>{% endif %}
+                        {% endwith %}
+                        <dl class="d-flex flex-wrap gap-3 mt-3 mb-0">
+                            <div><dt>Entrada</dt><dd class="mb-0">{{ booking.check_in|date:'d/m/Y' }}</dd></div>
+                            <div><dt>Saída</dt><dd class="mb-0">{{ booking.check_out|date:'d/m/Y' }}</dd></div>
+                            <div><dt>Hóspedes</dt><dd class="mb-0">{{ booking.guests }}</dd></div>
+                            <div><dt>Total</dt><dd class="mb-0">R$ {{ booking.total_amount|floatformat:'2g' }}</dd></div>
+                        </dl>
+                    </li>
+                {% endfor %}
+            </ul>
+            {% if page_obj.has_other_pages %}
+                <nav class="d-flex flex-wrap align-items-center justify-content-center gap-3 mt-4" aria-label="Páginas de reservas">
+                    {% if page_obj.has_previous %}
+                        <a class="btn-outline theme-primary" href="{% querystring page=page_obj.previous_page_number %}">Anterior</a>
+                    {% endif %}
+                    <span>Página {{ page_obj.number }} de {{ page_obj.paginator.num_pages }}</span>
+                    {% if page_obj.has_next %}
+                        <a class="btn-outline theme-primary" href="{% querystring page=page_obj.next_page_number %}">Próxima</a>
+                    {% endif %}
+                </nav>
+            {% endif %}
+        {% else %}
+            <div class="profile-card">
+                {% if selected_status %}
+                    <p class="mb-0">Nenhuma reserva encontrada neste filtro.</p>
+                {% else %}
+                    <p>Você ainda não fez nenhuma reserva.</p>
+                    <a class="btn-solid theme-accent" href="{% url 'index' %}#imoveis">Buscar imóveis</a>
+                {% endif %}
+            </div>
+        {% endif %}
+    </div>
+{% endblock content %}

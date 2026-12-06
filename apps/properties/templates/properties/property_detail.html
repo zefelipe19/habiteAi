@@ -10,7 +10,16 @@
 {% block content %}
     <div class="property-detail-page">
         <a class="d-inline-block mb-3" href="{% url 'index' %}#imoveis">Voltar para a busca</a>
-        <h1>{{ property.title }}</h1>
+        <div class="property-detail-heading">
+            <h1>{{ property.title }}</h1>
+            {% if booking_form %}
+                <a class="btn-solid theme-accent property-booking-trigger" href="{{ booking_url }}" aria-haspopup="dialog"
+                   aria-controls="property-booking-dialog" data-booking-open>Reservar imóvel</a>
+            {% endif %}
+        </div>
+        {% for message in messages %}
+            <p class="alert theme-success" role="status">{{ message }}</p>
+        {% endfor %}
         <div class="property-detail-layout">
             <section class="property-detail-location" aria-labelledby="location-title">
                 <h2 id="location-title">Localização</h2>
@@ -67,4 +76,14 @@
     {% if photos %}
         {% include 'properties/_photo_viewer.html' %}
     {% endif %}
+    {% if booking_form %}
+        {% include 'properties/_booking_dialog.html' %}
+    {% endif %}
 {% endblock content %}
+
+{% block extra_body %}
+    {{ block.super }}
+    {% if booking_form %}
+        <script defer src="{% static 'properties/property-booking.js' %}"></script>
+    {% endif %}
+{% endblock extra_body %}

@@ -1,7 +1,7 @@
 from django import forms
 from django.core.exceptions import ValidationError
 
-from .models import Property, PropertyAddress, PropertyImage
+from .models import Property, PropertyAddress, PropertyBookingSettings, PropertyImage
 
 
 class PropertySearchForm(forms.Form):
@@ -78,6 +78,46 @@ class PropertyAddressForm(BootstrapModelForm):
 
     def clean_country_code(self):
         return self.cleaned_data['country_code'].upper()
+
+
+class PropertyBookingSettingsForm(BootstrapModelForm):
+    class Meta:
+        model = PropertyBookingSettings
+        fields = ('nightly_rate', 'min_nights', 'max_nights', 'is_enabled')
+        localized_fields = ('nightly_rate',)
+        labels = {
+            'nightly_rate': 'Valor da diária (R$)',
+            'max_nights': 'Máximo de noites (opcional)',
+            'is_enabled': 'Ativar reservas ao publicar',
+        }
+        widgets = {
+            'nightly_rate': forms.TextInput(attrs={'inputmode': 'decimal'}),
+            'is_enabled': forms.CheckboxInput(attrs={'class': 'check'}),
+        }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields['nightly_rate'].required = False
+        self.fields['min_nights'].required = False
+
+    def clean_min_nights(self):
+        min_nights = self.cleaned_data['min_nights']
+        return self.fields['min_nights'].initial if min_nights is None else min_nights
+
+    def clean(self):
+        cleaned_data = super().clean()
+        default_min_nights = self.fields['min_nights'].initial
+        settings_requested = (
+            cleaned_data.get('is_enabled')
+            or cleaned_data.get('min_nights', default_min_nights) != default_min_nights
+            or cleaned_data.get('max_nights') is not None
+        )
+        if settings_requested and 'nightly_rate' in cleaned_data and cleaned_data['nightly_rate'] is None:
+            self.add_error('nightly_rate', ValidationError(
+                'Informe o valor da diária para salvar as configurações de reserva.',
+                code='required',
+            ))
+        return cleaned_data
 
 
 class MultipleImageInput(forms.FileInput):

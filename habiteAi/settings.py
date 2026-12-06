@@ -47,6 +47,7 @@ INSTALLED_APPS = [
     #apps
     'apps.properties',
     'apps.profile',
+    'apps.bookings',
 ]
 
 MIDDLEWARE = [

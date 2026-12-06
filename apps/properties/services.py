@@ -5,7 +5,7 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import Q
 
-from .models import Property, PropertyAddress, PropertyImage
+from .models import Property, PropertyAddress, PropertyBookingSettings, PropertyImage
 
 
 logger = logging.getLogger(__name__)
@@ -95,10 +95,11 @@ def create_property(
     area_m2,
     is_furnished=False,
     address=None,
+    booking_settings=None,
     images=(),
     image_titles=None,
 ) -> Property:
-    """Save a draft with its address and any uploads validated by the caller."""
+    """Save a property with its address, booking settings, and validated uploads."""
     uploads = _pair_image_uploads(images, image_titles)
 
     property_instance = Property(
@@ -120,6 +121,10 @@ def create_property(
             property_address = PropertyAddress(property=property_instance, **address)
             property_address.full_clean()
             property_address.save()
+        if booking_settings is not None:
+            settings_instance = PropertyBookingSettings(property=property_instance, **booking_settings)
+            settings_instance.full_clean()
+            settings_instance.save()
         _save_property_images(property_instance, uploads, stored_images)
 
     return property_instance

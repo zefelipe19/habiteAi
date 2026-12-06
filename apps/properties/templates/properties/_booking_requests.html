@@ -1,0 +1,47 @@
+<section class="property-form mb-3" aria-labelledby="booking-requests-title">
+    <h2 id="booking-requests-title">Pedidos de reserva</h2>
+    {% if pending_booking_count %}
+        <p class="alert theme-warning" role="status">
+            {{ pending_booking_count }} pedido{{ pending_booking_count|pluralize }} de reserva para responder.
+        </p>
+    {% endif %}
+    {% if booking_requests %}
+        <ul class="list-unstyled mb-0">
+            {% for booking in booking_requests %}
+                <li class="border-top py-3">
+                    <div class="d-flex flex-wrap justify-content-between align-items-baseline gap-2 mb-2">
+                        <h3 class="h5 mb-0 text-break">{{ booking.guest.get_username }}</h3>
+                        <span>
+                            {% if booking.status == 'pending' and not booking.awaiting_response %}
+                                Expirado
+                            {% else %}
+                                {{ booking.get_status_display }}
+                            {% endif %}
+                        </span>
+                    </div>
+                    <dl class="property-form-fields property-form-fields--columns mb-0">
+                        <div><dt>Entrada</dt><dd>{{ booking.check_in|date:'d/m/Y' }}</dd></div>
+                        <div><dt>Saída</dt><dd>{{ booking.check_out|date:'d/m/Y' }}</dd></div>
+                        <div><dt>Hóspedes</dt><dd>{{ booking.guests }}</dd></div>
+                        <div><dt>Total</dt><dd>R$ {{ booking.total_amount|floatformat:'2g' }}</dd></div>
+                    </dl>
+                    {% if booking.awaiting_response %}
+                        <p>Responder até {{ booking.expires_at|date:'d/m/Y' }} às {{ booking.expires_at|time:'H:i' }}.</p>
+                        <form class="property-form-actions" method="post"
+                              action="{% url 'property_booking_respond' property.pk booking.pk %}">
+                            {% csrf_token %}
+                            <button class="btn-outline theme-danger" type="submit" name="status" value="declined">
+                                Recusar pedido
+                            </button>
+                            <button class="btn-solid theme-accent" type="submit" name="status" value="confirmed">
+                                Aceitar reserva
+                            </button>
+                        </form>
+                    {% endif %}
+                </li>
+            {% endfor %}
+        </ul>
+    {% else %}
+        <p class="mb-0">Este imóvel ainda não recebeu pedidos de reserva.</p>
+    {% endif %}
+</section>

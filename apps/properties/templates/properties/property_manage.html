@@ -15,9 +15,13 @@
     <div class="property-form-page">
         <a class="d-inline-block mb-3" href="{% url 'my_properties' %}">Voltar para Meus imóveis</a>
         <h1>{{ property.title }}</h1>
-        {% for message in messages %}
-            <p class="alert theme-success" role="status">{{ message }}</p>
-        {% endfor %}
+        <div id="pedidos-de-reserva">
+            {% for message in messages %}
+                <p class="alert {% if message.level == DEFAULT_MESSAGE_LEVELS.ERROR %}theme-danger{% else %}theme-success{% endif %}"
+                   role="status">{{ message }}</p>
+            {% endfor %}
+            {% include 'properties/_booking_requests.html' %}
+        </div>
 
         <div data-property-editor data-draft-key="habiteai:property-edit:{{ request.user.pk }}:{{ property.pk }}">
             <section class="property-form mb-3" aria-labelledby="property-information">

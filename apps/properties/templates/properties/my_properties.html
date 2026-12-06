@@ -13,6 +13,21 @@
 {% block content %}
     <div class="home-container home-listings">
         <h1 class="mb-4">Meus imóveis</h1>
+        {% if booking_notifications %}
+            <section class="alert theme-warning mb-4" aria-labelledby="booking-notifications-title">
+                <h2 class="h5" id="booking-notifications-title">Pedidos de reserva para responder</h2>
+                <ul class="mb-0">
+                    {% for notification in booking_notifications %}
+                        <li>
+                            <a href="{% url 'property_manage' notification.property_id %}#pedidos-de-reserva">
+                                {{ notification.property__title }} · {{ notification.pending_count }}
+                                pedido{{ notification.pending_count|pluralize }}
+                            </a>
+                        </li>
+                    {% endfor %}
+                </ul>
+            </section>
+        {% endif %}
         {% if properties %}
             <div class="home-property-grid">
                 {% for property in properties %}

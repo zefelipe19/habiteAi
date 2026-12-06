@@ -4,10 +4,90 @@
     padding: clamp(1.5rem, 5vw, 3.5rem) clamp(1rem, 4vw, 3rem);
 }
 
-.property-detail-page h1 {
+.property-detail-heading {
+    display: grid;
+    gap: 1rem;
     margin-bottom: 1.5rem;
+}
+
+.property-detail-page h1 {
+    margin: 0;
     font-size: clamp(2rem, 4vw, 3.5rem);
     overflow-wrap: anywhere;
+}
+
+.property-booking-trigger {
+    justify-self: center;
+    justify-content: center;
+    inline-size: min(80vw, 100%);
+    min-block-size: 2.75rem;
+    text-align: center;
+}
+
+.property-booking-dialog {
+    position: fixed;
+    inset: 0;
+    box-sizing: border-box;
+    inline-size: 80vw;
+    block-size: 80vh;
+    block-size: 80dvh;
+    max-inline-size: none;
+    max-block-size: none;
+    margin: auto;
+    padding: 0;
+    overflow: hidden;
+    border: 1px solid var(--bs-border-color);
+    border-radius: 1rem;
+    background: var(--bs-bg-body);
+    color: var(--bs-fg-body);
+}
+
+.property-booking-dialog[open] {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+}
+
+.property-booking-dialog::backdrop {
+    background: rgb(1 27 76 / 55%);
+}
+
+:root:has(.property-booking-dialog:modal) {
+    overflow: hidden;
+}
+
+.property-booking-heading {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0.875rem clamp(1rem, 3vw, 1.5rem);
+    border-bottom: 1px solid var(--bs-border-color);
+}
+
+.property-booking-heading h2 {
+    margin: 0;
+    font-size: clamp(1.125rem, 3vw, 1.5rem);
+}
+
+.property-booking-body {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: clamp(0.75rem, 3vw, 2rem);
+}
+
+.property-booking-body > .property-form {
+    max-inline-size: 48rem;
+    margin-inline: auto;
+}
+
+.property-booking-listing {
+    overflow-wrap: anywhere;
+}
+
+.property-booking-dialog .property-form-actions > * {
+    text-align: center;
+    white-space: normal;
 }
 
 .property-detail-layout {

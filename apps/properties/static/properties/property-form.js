@@ -23,7 +23,7 @@ document.addEventListener('alpine:init', () => {
         },
 
         get submitLabel() {
-            return this.step < this.stepCount ? 'Continuar' : 'Salvar rascunho';
+            return this.step < this.stepCount ? 'Continuar' : 'Publicar';
         },
 
         addPhotos(input) {
