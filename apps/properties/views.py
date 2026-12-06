@@ -125,7 +125,7 @@ def property_create(request):
         if booking_settings['nightly_rate'] is None:
             booking_settings = None
         try:
-            create_property(
+            property_instance = create_property(
                 owner=request.user,
                 address=address_form.cleaned_data,
                 booking_settings=booking_settings,
@@ -139,6 +139,8 @@ def property_create(request):
             images_form.add_error('images', 'Não foi possível salvar as fotos. Tente novamente.')
         else:
             messages.success(request, 'Imóvel publicado.')
+            if not Property.objects.filter(owner=request.user, pk__lt=property_instance.pk).exists():
+                return redirect('payments:receiving_settings')
             return redirect('property_create')
 
     return render(request, 'properties/property_form.html', {

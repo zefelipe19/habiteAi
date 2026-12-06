@@ -3,10 +3,13 @@ from unittest.mock import Mock, patch
 from uuid import UUID
 
 import requests
+from django.contrib.auth import get_user_model
 from django.core.exceptions import ImproperlyConfigured
-from django.test import SimpleTestCase, override_settings
+from django.test import SimpleTestCase, TestCase, override_settings
+from django.urls import reverse
 
 from .mercado_pago import MercadoPagoClient, MercadoPagoError
+from .models import SplitConsent
 
 
 @override_settings(MERCADO_PAGO_ACCESS_TOKEN='fake-token', MERCADO_PAGO_SPLIT_CONSENT_TEST_MODE=True)
@@ -96,3 +99,122 @@ class MercadoPagoClientTests(SimpleTestCase):
 
         with self.assertRaisesMessage(MercadoPagoError, 'O Mercado Pago retornou uma resposta inválida.'):
             MercadoPagoClient().get_order('ORD123')
+
+
+@override_settings(MERCADO_PAGO_ACCESS_TOKEN='fake-token', MERCADO_PAGO_SPLIT_CONSENT_TEST_MODE=True)
+class ReceivingSettingsTests(TestCase):
+    receiver_id = UUID('550e8400-e29b-41d4-a716-446655440000')
+    seller_email = 'anfitriao@example.test'
+    invite_url = f'https://www.mercadopago.com/split/invite/{receiver_id}'
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.host = get_user_model().objects.create_user(username='host', email='perfil@example.test')
+        cls.other_host = get_user_model().objects.create_user(username='other_host')
+
+    def setUp(self):
+        self.url = reverse('payments:receiving_settings')
+        self.client.force_login(self.host)
+
+    def invite_response(self, *, invite_url=None):
+        response = Mock(status_code=201)
+        response.json.return_value = {
+            'succeeded': [{
+                'receiver_id': str(self.receiver_id), 'seller_email': self.seller_email,
+                'status': 'PENDING', 'invite_url': self.invite_url if invite_url is None else invite_url,
+            }],
+            'failed': [],
+        }
+        return response
+
+    def test_receiving_settings_requires_login(self):
+        self.client.logout()
+        self.assertRedirects(self.client.get(self.url), f'{reverse("account_login")}?next={self.url}')
+        self.assertRedirects(self.client.post(self.url, {'action': 'invite'}), f'{reverse("account_login")}?next={self.url}')
+
+    @patch('apps.payments.mercado_pago.requests.request')
+    def test_invite_is_bound_to_host_and_activated_by_provider_status(self, request):
+        self.assertContains(self.client.get(reverse('profile:settings')), f'href="{self.url}">Recebimentos')
+        request.return_value = self.invite_response()
+
+        response = self.client.post(self.url, {
+            'action': 'invite', 'seller_email': self.seller_email,
+            'user': self.other_host.pk, 'receiver_id': str(UUID(int=1)),
+        }, follow=True)
+
+        self.assertRedirects(response, self.url)
+        self.assertContains(response, 'Aguardando autorização')
+        self.assertContains(response, self.invite_url)
+        consent = SplitConsent.objects.get(user=self.host, test_mode=True)
+        self.assertEqual(consent.receiver_id, self.receiver_id)
+        self.assertEqual(consent.status, SplitConsent.Status.PENDING)
+        self.assertEqual(consent.idempotency_key.version, 4)
+        self.assertEqual(request.call_args.kwargs['headers']['X-Idempotency-Key'], str(consent.idempotency_key))
+        self.assertEqual(request.call_args.kwargs['json'], {'invites': [{'seller_email': self.seller_email}]})
+
+        self.assertRedirects(self.client.post(self.url, {'action': 'invite', 'seller_email': self.seller_email}), self.url)
+        request.assert_called_once()
+
+        request.return_value = Mock(status_code=200)
+        request.return_value.json.return_value = {'results': [
+            {'receiver_id': str(UUID(int=1)), 'status': 'REJECTED'},
+            {'receiver_id': str(self.receiver_id), 'status': 'ACTIVE'},
+        ]}
+        response = self.client.post(self.url, {'action': 'refresh', 'receiver_id': str(UUID(int=1))}, follow=True)
+
+        self.assertContains(response, 'Conta conectada')
+        self.assertEqual(request.call_args.kwargs['params'], {'receiver_id': str(self.receiver_id)})
+        consent.refresh_from_db()
+        self.assertEqual(consent.status, SplitConsent.Status.ACTIVE)
+
+    @patch('apps.payments.mercado_pago.requests.request')
+    def test_retry_after_timeout_reuses_the_saved_invitation_key(self, request):
+        request.side_effect = [requests.Timeout(), self.invite_response()]
+        form_data = {'action': 'invite', 'seller_email': self.seller_email}
+
+        response = self.client.post(self.url, form_data)
+        self.assertContains(response, 'Não foi possível criar o convite agora.')
+        consent = SplitConsent.objects.get(user=self.host)
+        self.assertEqual(consent.status, SplitConsent.Status.REQUESTING)
+
+        response = self.client.post(self.url, form_data)
+        self.assertRedirects(response, self.url)
+        self.assertEqual(request.call_count, 2)
+        self.assertEqual(request.call_args_list[0], request.call_args_list[1])
+        consent.refresh_from_db()
+        self.assertEqual(consent.status, SplitConsent.Status.PENDING)
+
+    @patch('apps.payments.mercado_pago.requests.request')
+    def test_invite_link_must_be_from_mercado_pago(self, request):
+        request.return_value = self.invite_response(invite_url='https://www.mercadopago.com.example.test/split/invite/123')
+
+        response = self.client.post(self.url, {'action': 'invite', 'seller_email': self.seller_email}, follow=True)
+
+        self.assertNotContains(response, 'www.mercadopago.com.example.test')
+        self.assertContains(response, 'Abra o convite enviado ao e-mail')
+        self.assertEqual(SplitConsent.objects.get(user=self.host).invite_url, '')
+
+    @patch('apps.payments.mercado_pago.requests.request')
+    def test_receiver_cannot_be_linked_to_another_profile(self, request):
+        SplitConsent.objects.create(
+            user=self.other_host, test_mode=True, seller_email=self.seller_email,
+            receiver_id=self.receiver_id, status=SplitConsent.Status.ACTIVE,
+        )
+        request.return_value = self.invite_response()
+
+        response = self.client.post(self.url, {'action': 'invite', 'seller_email': self.seller_email})
+
+        self.assertContains(response, 'Essa conta Mercado Pago já está vinculada a outro perfil.')
+        self.assertIsNone(SplitConsent.objects.get(user=self.host).receiver_id)
+
+    @override_settings(MERCADO_PAGO_SPLIT_CONSENT_TEST_MODE=False)
+    def test_test_consent_is_not_used_in_production(self):
+        SplitConsent.objects.create(
+            user=self.host, test_mode=True, seller_email=self.seller_email,
+            receiver_id=self.receiver_id, status=SplitConsent.Status.ACTIVE,
+        )
+
+        response = self.client.get(self.url)
+
+        self.assertContains(response, 'Conectar com Mercado Pago')
+        self.assertNotContains(response, 'Conta conectada')

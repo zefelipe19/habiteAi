@@ -1,0 +1,57 @@
+{% extends 'base.html' %}
+{% load static %}
+
+{% block seo %}
+    <title>Recebimentos | HabiteAi</title>
+{% endblock seo %}
+
+{% block extra_head %}
+    {{ block.super }}
+    <link rel="stylesheet" href="{% static 'profile/settings.css' %}">
+{% endblock extra_head %}
+
+{% block content %}
+    <div class="profile-page">
+        <h1>Recebimentos</h1>
+        {% for message in messages %}
+            <p class="alert {% if message.level == DEFAULT_MESSAGE_LEVELS.ERROR %}theme-danger{% elif message.level == DEFAULT_MESSAGE_LEVELS.SUCCESS %}theme-success{% else %}theme-primary{% endif %}" role="status">{{ message }}</p>
+        {% endfor %}
+
+        <section class="profile-card mb-3" aria-labelledby="receiving-title">
+            <h2 id="receiving-title">Mercado Pago</h2>
+            {% if test_mode %}<p>Modo de teste do Mercado Pago.</p>{% endif %}
+            {% if consent and not consent.can_invite %}
+                <p><strong>{{ consent.get_status_display }}</strong> · {{ consent.seller_email }}</p>
+                {% if consent.status == 'PENDING' %}
+                    <p>Autorize o vínculo no Mercado Pago. Depois, volte a esta página e verifique a conexão.</p>
+                    {% if consent.invite_url %}
+                        <a class="btn-solid theme-accent mb-3" href="{{ consent.invite_url }}" target="_blank" rel="noopener noreferrer">Abrir convite no Mercado Pago</a>
+                    {% else %}
+                        <p>Abra o convite enviado ao e-mail da sua conta Mercado Pago.</p>
+                    {% endif %}
+                {% else %}
+                    <p>Sua conta está vinculada para receber a sua parte dos pagamentos das reservas.</p>
+                {% endif %}
+                <form method="post">
+                    {% csrf_token %}
+                    <button class="btn-outline theme-primary" type="submit" name="action" value="refresh">Verificar conexão</button>
+                </form>
+            {% else %}
+                <p>Conecte sua conta Mercado Pago para receber a sua parte dos pagamentos das reservas.</p>
+                {% if consent and consent.status != 'REQUESTING' %}
+                    <p role="status">{{ consent.get_status_display }}. Você pode enviar um novo convite.</p>
+                {% endif %}
+                <form class="profile-form" method="post">
+                    {% csrf_token %}
+                    {% if form.non_field_errors %}
+                        <div class="alert theme-danger" role="alert">{{ form.non_field_errors }}</div>
+                    {% endif %}
+                    <div>{{ form.seller_email.as_field_group }}</div>
+                    <button class="btn-solid theme-accent" type="submit" name="action" value="invite">Conectar com Mercado Pago</button>
+                </form>
+            {% endif %}
+        </section>
+
+        <a class="btn-outline theme-primary" href="{% url 'my_properties' %}">Ir para meus imóveis</a>
+    </div>
+{% endblock content %}

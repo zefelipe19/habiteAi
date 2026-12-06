@@ -23,6 +23,7 @@ urlpatterns = [
     path('admin/', admin.site.urls),
     path('accounts/', include('allauth.urls')),
     path('minha-conta/reservas/', include('apps.bookings.urls')),
+    path('minha-conta/recebimentos/', include('apps.payments.urls')),
     path('minha-conta/', include('apps.profile.urls')),
     path('', include('apps.properties.urls')),
 ]

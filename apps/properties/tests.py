@@ -398,7 +398,7 @@ class PropertyCreationTests(TestCase):
             follow=True,
         )
 
-        self.assertRedirects(response, url)
+        self.assertRedirects(response, reverse('payments:receiving_settings'))
         self.assertContains(response, 'Imóvel publicado.')
         property_instance = Property.objects.get()
         self.assertEqual(property_instance.owner, self.owner)
@@ -434,13 +434,22 @@ class PropertyCreationTests(TestCase):
         self.assertTrue(response.context['form'].has_error('max_guests', 'min_value'))
         self.assertFalse(Property.objects.exists())
 
+    def test_only_the_first_listing_redirects_to_receiving_settings(self):
+        self.client.force_login(self.owner)
+        url = reverse('property_create')
+        data = {**self.property_data, **self.address_data}
+
+        self.assertRedirects(self.client.post(url, data), reverse('payments:receiving_settings'))
+        self.assertRedirects(self.client.post(url, data), url)
+        self.assertEqual(Property.objects.filter(owner=self.owner).count(), 2)
+
     def test_can_save_draft_with_address_without_photos(self):
         self.client.force_login(self.owner)
         url = reverse('property_create')
 
         response = self.client.post(url, {**self.property_data, **self.address_data})
 
-        self.assertRedirects(response, url)
+        self.assertRedirects(response, reverse('payments:receiving_settings'))
         property_instance = Property.objects.get()
         self.assertEqual(property_instance.address.street, 'Rua Exemplo')
         self.assertIsNone(property_instance.address.latitude)
@@ -466,7 +475,7 @@ class PropertyCreationTests(TestCase):
             'booking-max_nights': '',
         })
 
-        self.assertRedirects(response, url)
+        self.assertRedirects(response, reverse('payments:receiving_settings'))
         self.assertEqual(Property.objects.count(), 1)
         self.assertFalse(PropertyBookingSettings.objects.exists())
 
@@ -480,7 +489,7 @@ class PropertyCreationTests(TestCase):
             'booking-min_nights': '',
         })
 
-        self.assertRedirects(response, url)
+        self.assertRedirects(response, reverse('payments:receiving_settings'))
         booking_settings = Property.objects.get().booking_settings
         self.assertEqual(booking_settings.nightly_rate, Decimal('149.90'))
         self.assertEqual(booking_settings.min_nights, 1)
