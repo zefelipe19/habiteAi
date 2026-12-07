@@ -1,7 +1,7 @@
 <article class="home-property-card">
     {% with cover=property.images.all.0 %}
         {% if cover.image %}
-            <img src="{{ cover.image.url }}" alt="{{ cover.title|default:property.title }}" loading="lazy" decoding="async">
+            <img src="{{ cover.preview.url }}" alt="{{ cover.title|default:property.title }}" loading="lazy" decoding="async">
         {% else %}
             <div class="home-property-no-photo">Imóvel sem fotos</div>
         {% endif %}

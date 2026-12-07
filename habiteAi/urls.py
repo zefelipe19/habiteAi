@@ -19,9 +19,13 @@ from django.urls import path, include
 from django.conf import settings
 from django.conf.urls.static import static
 
+from apps.payments.webhooks import booking_order_webhook, split_consent_webhook
+
 urlpatterns = [
     path('admin/', admin.site.urls),
     path('accounts/', include('allauth.urls')),
+    path('webhooks/mercado-pago/split/', split_consent_webhook, name='mercado_pago_split_webhook'),
+    path('webhooks/mercado-pago/orders/', booking_order_webhook, name='mercado_pago_order_webhook'),
     path('minha-conta/reservas/', include('apps.bookings.urls')),
     path('minha-conta/recebimentos/', include('apps.payments.urls')),
     path('minha-conta/', include('apps.profile.urls')),

@@ -1,15 +1,87 @@
+import hmac
 import json
+from datetime import timedelta
 from unittest.mock import Mock, patch
 from uuid import UUID
 
 import requests
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ImproperlyConfigured
-from django.test import SimpleTestCase, TestCase, override_settings
+from django.test import Client, SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 
 from .mercado_pago import MercadoPagoClient, MercadoPagoError
-from .models import SplitConsent
+from .models import SplitConsent, SplitConsentEvent
+from .tasks import process_split_consent_events, reconcile_split_consents
+
+
+@override_settings(
+    MERCADO_PAGO_WEBHOOK_SECRET='test-secret', MERCADO_PAGO_ACCESS_TOKEN='fake-token',
+    MERCADO_PAGO_SPLIT_CONSENT_TEST_MODE=True,
+)
+class SplitConsentWebhookTests(TestCase):
+    receiver_id = UUID('550e8400-e29b-41d4-a716-446655440000')
+
+    @classmethod
+    def setUpTestData(cls):
+        host = get_user_model().objects.create_user(username='webhook-host')
+        cls.consent = SplitConsent.objects.create(
+            user=host, test_mode=True, seller_email='host@example.test',
+            receiver_id=cls.receiver_id, status=SplitConsent.Status.PENDING,
+        )
+
+    def signed_delivery(self, *, signed_id=None, signature=None):
+        ts = '1760000000'
+        request_id = 'test-request'
+        manifest = f'request-id:{request_id};ts:{ts};'
+        url = reverse('mercado_pago_split_webhook')
+        if signed_id:
+            manifest = f'id:{signed_id};' + manifest
+            url += f'?data.id={signed_id}'
+        signature = signature or hmac.digest(b'test-secret', manifest.encode(), 'sha256').hex()
+        return Client(enforce_csrf_checks=True).post(
+            url, {'receiver_id': str(self.receiver_id), 'action': 'consent.accepted'},
+            content_type='application/json', HTTP_X_REQUEST_ID=request_id, HTTP_X_SIGNATURE=f'ts={ts},v1={signature}',
+        )
+
+    @patch('apps.payments.mercado_pago.MercadoPagoClient.list_split_consents')
+    def test_signed_delivery_is_recorded_once_and_retried_when_provider_is_unavailable(self, lookup):
+        self.assertEqual(self.signed_delivery().status_code, 200)
+        self.assertEqual(self.signed_delivery().status_code, 200)
+        lookup.assert_not_called()
+        event = SplitConsentEvent.objects.get()
+
+        lookup.side_effect = MercadoPagoError('Temporariamente indisponível', status_code=503)
+        process_split_consent_events()
+        event.refresh_from_db()
+        self.assertIsNone(event.processed_at)
+
+        SplitConsentEvent.objects.filter(pk=event.pk).update(available_at=event.available_at - timedelta(minutes=6))
+        lookup.side_effect = None
+        lookup.return_value = {'results': [{'receiver_id': str(self.receiver_id), 'status': 'ACTIVE'}]}
+        process_split_consent_events()
+        process_split_consent_events()
+
+        event.refresh_from_db()
+        self.consent.refresh_from_db()
+        self.assertEqual(lookup.call_count, 2)
+        self.assertIsNotNone(event.processed_at)
+        self.assertEqual(self.consent.status, SplitConsent.Status.ACTIVE)
+
+    def test_rejects_invalid_signature_and_mismatched_resource(self):
+        self.assertEqual(self.signed_delivery(signature='0' * 64).status_code, 401)
+        self.assertEqual(self.signed_delivery(signed_id=UUID(int=1)).status_code, 400)
+        self.assertFalse(SplitConsentEvent.objects.exists())
+
+    @patch('apps.payments.mercado_pago.MercadoPagoClient.list_split_consents')
+    def test_reconciliation_reads_provider_status_without_a_webhook(self, lookup):
+        lookup.return_value = {'results': [{'receiver_id': str(self.receiver_id), 'status': 'ACTIVE'}]}
+        reconcile_split_consents()
+        reconcile_split_consents()
+
+        lookup.assert_called_once_with(receiver_id=self.receiver_id)
+        self.consent.refresh_from_db()
+        self.assertEqual(self.consent.status, SplitConsent.Status.ACTIVE)
 
 
 @override_settings(MERCADO_PAGO_ACCESS_TOKEN='fake-token', MERCADO_PAGO_SPLIT_CONSENT_TEST_MODE=True)
@@ -183,6 +255,16 @@ class ReceivingSettingsTests(TestCase):
         self.assertEqual(request.call_args_list[0], request.call_args_list[1])
         consent.refresh_from_db()
         self.assertEqual(consent.status, SplitConsent.Status.PENDING)
+
+    @patch('apps.payments.mercado_pago.requests.request')
+    def test_shows_short_invite_link_returned_by_mercado_pago(self, request):
+        invite_url = 'https://mpago.la/2TestInvite'
+        request.return_value = self.invite_response(invite_url=invite_url)
+
+        response = self.client.post(self.url, {'action': 'invite', 'seller_email': self.seller_email}, follow=True)
+
+        self.assertContains(response, f'href="{invite_url}"')
+        self.assertEqual(SplitConsent.objects.get(user=self.host).invite_url, invite_url)
 
     @patch('apps.payments.mercado_pago.requests.request')
     def test_invite_link_must_be_from_mercado_pago(self, request):

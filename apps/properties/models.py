@@ -135,6 +135,8 @@ class PropertyImage(models.Model):
         verbose_name='imóvel',
     )
     image = models.ImageField('imagem', upload_to='properties/images/', max_length=255)
+    thumbnail = models.ImageField('miniatura', upload_to='properties/thumbnails/', max_length=255, blank=True)
+    thumbnail_retry_at = models.DateTimeField(null=True, blank=True)
     title = models.CharField('título', max_length=100, blank=True, default='')
 
     class Meta:
@@ -143,6 +145,9 @@ class PropertyImage(models.Model):
 
     def __str__(self):
         return self.title or str(self.image)
+
+    def preview(self):
+        return self.thumbnail or self.image
 
 
 class PropertyAddress(models.Model):

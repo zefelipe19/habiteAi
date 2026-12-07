@@ -26,7 +26,7 @@
                     <p class="mt-3" hidden data-booking-estimate>Total estimado <output aria-live="polite"></output></p>
                     <p class="mt-3">O pedido aguarda a aprovação do anfitrião.</p>
                     <div class="property-form-actions">
-                        <button class="btn-solid theme-accent" type="submit">Enviar pedido de reserva</button>
+                        <button class="btn-solid theme-accent" type="submit" {% if booking_payments_enabled %}data-mp-checkout-cta="checkout-api"{% endif %}>{% if booking_payments_enabled %}Continuar para pagamento{% else %}Enviar pedido de reserva{% endif %}</button>
                     </div>
                 </form>
             {% else %}

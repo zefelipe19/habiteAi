@@ -1,4 +1,5 @@
 from django.contrib import messages
+from django.conf import settings
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.views import redirect_to_login
 from django.core.exceptions import ValidationError
@@ -89,6 +90,8 @@ def property_detail(request, property_id):
             except ValidationError as error:
                 booking_form.add_error(None, error)
             else:
+                if booking.status == Booking.Status.AWAITING_PAYMENT:
+                    return redirect('bookings:checkout', booking_id=booking.pk)
                 total = formats.number_format(booking.total_amount(), decimal_pos=2, force_grouping=True)
                 messages.success(
                     request,
@@ -103,6 +106,7 @@ def property_detail(request, property_id):
         'booking_form': booking_form,
         'booking_url': booking_url,
         'open_booking': booking_post or request.GET.get('reserva') == '1',
+        'booking_payments_enabled': settings.BOOKING_PAYMENTS_ENABLED,
     })
 
 

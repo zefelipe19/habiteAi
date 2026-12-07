@@ -1,0 +1,12 @@
+**
+!requirements.txt
+!manage.py
+!apps/
+!apps/**
+!habiteAi/
+!habiteAi/**
+!templates/
+!templates/**
+**/__pycache__/
+**/*.py[cod]
+**/.env*

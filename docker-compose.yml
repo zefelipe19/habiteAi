@@ -1,0 +1,167 @@
+x-app: &app
+  image: ${APP_IMAGE:-habiteai:local}
+  build:
+    context: .
+    args:
+      PYTHON_IMAGE: ${PYTHON_IMAGE:-python:3.13-slim}
+      APP_UID: ${APP_UID:-1000}
+      APP_GID: ${APP_GID:-1000}
+  env_file: .env
+  environment:
+    POSTGRES_HOST: ${POSTGRES_HOST:-postgres}
+    CELERY_BROKER_URL: ${CELERY_BROKER_URL:-redis://redis:6379/0}
+    DJANGO_TRUST_PROXY_HEADERS: ${DJANGO_TRUST_PROXY_HEADERS:-True}
+  init: true
+
+x-media: &media
+  type: bind
+  source: ${MEDIA_DATA_DIR:-./media}
+  target: /app/media
+  bind:
+    create_host_path: false
+
+services:
+  postgres:
+    image: ${POSTGRES_IMAGE:-postgres:18-alpine}
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-habiteai}
+      POSTGRES_USER: ${POSTGRES_USER:-habiteai}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+    volumes:
+      - ${POSTGRES_DATA_DIR:-./data/postgres}:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  redis:
+    image: ${REDIS_IMAGE:-redis:8.12.1-alpine}
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - ${REDIS_DATA_DIR:-./data/redis}:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  prepare:
+    <<: *app
+    command: ["sh", "-ec", "python manage.py migrate --noinput && python manage.py collectstatic --noinput"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - static_data:/app/static
+
+  web:
+    <<: *app
+    restart: unless-stopped
+    depends_on:
+      prepare:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    volumes:
+      - *media
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import os, urllib.request;
+          host = os.getenv('ALLOWED_HOSTS', 'localhost').split(',')[0].strip().lstrip('.');
+          request = urllib.request.Request('http://127.0.0.1:8000/', headers={'Host': host, 'X-Forwarded-Proto': 'https'});
+          urllib.request.urlopen(request, timeout=5).close()
+      interval: 30s
+      timeout: 7s
+      retries: 3
+      start_period: 15s
+
+  worker:
+    <<: *app
+    restart: unless-stopped
+    command:
+      - celery
+      - -A
+      - habiteAi
+      - worker
+      - -Q
+      - default,emails,media,payments
+      - --loglevel=${CELERY_LOG_LEVEL:-INFO}
+      - --concurrency=${CELERY_WORKER_CONCURRENCY:-2}
+    depends_on:
+      prepare:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    volumes:
+      - *media
+    stop_grace_period: 60s
+
+  beat:
+    <<: *app
+    restart: unless-stopped
+    command:
+      - celery
+      - -A
+      - habiteAi
+      - beat
+      - --loglevel=${CELERY_LOG_LEVEL:-INFO}
+      - --schedule=/app/beat/celerybeat-schedule
+    depends_on:
+      prepare:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    volumes:
+      - beat_data:/app/beat
+
+  proxy:
+    image: ${CADDY_IMAGE:-caddy:2-alpine}
+    restart: unless-stopped
+    depends_on:
+      web:
+        condition: service_healthy
+    configs:
+      - source: caddyfile
+        target: /etc/caddy/Caddyfile
+    ports:
+      - "${APP_BIND_ADDRESS:-127.0.0.1}:${APP_HTTP_PORT:-8080}:80"
+      - "${APP_BIND_ADDRESS:-127.0.0.1}:${APP_HTTPS_PORT:-8443}:443"
+    volumes:
+      - static_data:/srv/static:ro
+      - <<: *media
+        target: /srv/media
+        read_only: true
+      - caddy_data:/data
+      - caddy_config:/config
+
+configs:
+  caddyfile:
+    content: |
+      ${APP_SITE_ADDRESS:-http://localhost} {
+        handle_path /static/* {
+          root * /srv/static
+          file_server
+        }
+        handle_path /media/* {
+          root * /srv/media
+          header X-Content-Type-Options nosniff
+          header Content-Security-Policy "default-src 'none'; sandbox"
+          file_server
+        }
+        handle {
+          reverse_proxy web:8000
+        }
+      }
+
+volumes:
+  static_data:
+  beat_data:
+  caddy_data:
+  caddy_config:

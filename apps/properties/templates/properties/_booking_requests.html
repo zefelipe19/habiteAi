@@ -25,6 +25,13 @@
                         <div><dt>Hóspedes</dt><dd>{{ booking.guests }}</dd></div>
                         <div><dt>Total</dt><dd>R$ {{ booking.total_amount|floatformat:'2g' }}</dd></div>
                     </dl>
+                    {% if booking.payout_date %}
+                        <p>Liberação do repasse programada para {{ booking.payout_date|date:'d/m/Y' }} pelo Mercado Pago.</p>
+                    {% elif booking.payment_approved and booking.status == 'confirmed' %}
+                        <p>Repasse em custódia. Aguardando o agendamento da liberação pelo Mercado Pago.</p>
+                    {% elif booking.payment_approved and booking.awaiting_response %}
+                        <p>Pagamento aprovado. O repasse está em custódia no Mercado Pago.</p>
+                    {% endif %}
                     {% if booking.awaiting_response %}
                         <p>Responder até {{ booking.expires_at|date:'d/m/Y' }} às {{ booking.expires_at|time:'H:i' }}.</p>
                         <form class="property-form-actions" method="post"

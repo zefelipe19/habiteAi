@@ -1,17 +1,23 @@
+import re
+from datetime import timedelta
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
+from django.utils import timezone
 
 from .mercado_pago import MercadoPagoClient, MercadoPagoError
 from .models import SplitConsent
 
 
-PROVIDER_STATUSES = {
-    SplitConsent.Status.PENDING, SplitConsent.Status.ACTIVE, SplitConsent.Status.REJECTED,
-    SplitConsent.Status.CANCELED, SplitConsent.Status.EXPIRED,
+CONSENT_PREVIOUS_STATUSES = {
+    SplitConsent.Status.PENDING: (SplitConsent.Status.PENDING,),
+    SplitConsent.Status.ACTIVE: (SplitConsent.Status.PENDING, SplitConsent.Status.ACTIVE),
+    SplitConsent.Status.REJECTED: (SplitConsent.Status.PENDING, SplitConsent.Status.REJECTED),
+    SplitConsent.Status.EXPIRED: (SplitConsent.Status.PENDING, SplitConsent.Status.EXPIRED),
+    SplitConsent.Status.CANCELED: (SplitConsent.Status.PENDING, SplitConsent.Status.ACTIVE, SplitConsent.Status.CANCELED),
 }
 MERCADO_PAGO_INVITE_HOSTS = {'www.mercadopago.com', 'www.mercadopago.com.br'}
 
@@ -27,7 +33,11 @@ def _safe_invite_url(value):
         url = urlsplit(value)
     except ValueError:
         return ''
-    if url.scheme == 'https' and url.netloc in MERCADO_PAGO_INVITE_HOSTS and url.path.startswith('/split/invite/'):
+    if url.scheme != 'https':
+        return ''
+    if url.netloc in MERCADO_PAGO_INVITE_HOSTS and url.path.startswith('/split/invite/'):
+        return value
+    if url.netloc == 'mpago.la' and re.fullmatch(r'/[A-Za-z0-9]+', url.path) and not (url.query or url.fragment):
         return value
     return ''
 
@@ -46,7 +56,7 @@ def invite_receiver(*, user, seller_email):
             pk=consent.pk, idempotency_key=consent.idempotency_key, status=consent.status,
         ).update(
             status=SplitConsent.Status.REQUESTING, seller_email=seller_email,
-            receiver_id=None, invite_url='', idempotency_key=uuid4(),
+            receiver_id=None, invite_url='', idempotency_key=uuid4(), reconcile_after=timezone.now(),
         )
         consent.refresh_from_db()
         if consent.status != SplitConsent.Status.REQUESTING:
@@ -79,7 +89,7 @@ def invite_receiver(*, user, seller_email):
         receiver_id = UUID(invite.get('receiver_id', ''))
     except (ValueError, AttributeError, TypeError):
         raise MercadoPagoError('O Mercado Pago retornou um identificador de convite inválido.') from None
-    if not isinstance(status, str) or status not in PROVIDER_STATUSES or (
+    if not isinstance(status, str) or status not in CONSENT_PREVIOUS_STATUSES or (
         not isinstance(email, str) or email.casefold() != consent.seller_email.casefold()
     ):
         raise MercadoPagoError('O Mercado Pago retornou um convite inválido.')
@@ -100,9 +110,12 @@ def refresh_split_consent(consent):
             if not isinstance(result, dict) or result.get('receiver_id') != str(consent.receiver_id):
                 continue
             status = result.get('status')
-            if isinstance(status, str) and status in PROVIDER_STATUSES:
-                SplitConsent.objects.filter(pk=consent.pk, receiver_id=consent.receiver_id, status=consent.status).update(
-                    status=status,
+            if isinstance(status, str) and status in CONSENT_PREVIOUS_STATUSES:
+                interval = timedelta(minutes=30) if status == SplitConsent.Status.PENDING else timedelta(days=1)
+                SplitConsent.objects.filter(
+                    pk=consent.pk, receiver_id=consent.receiver_id, status__in=CONSENT_PREVIOUS_STATUSES[status],
+                ).update(
+                    status=status, reconcile_after=timezone.now() + interval,
                 )
                 return
     raise MercadoPagoError('O Mercado Pago não retornou o status da autorização.')

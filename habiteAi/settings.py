@@ -12,7 +12,8 @@ https://docs.djangoproject.com/en/6.1/ref/settings/
 
 from pathlib import Path
 import os
-from decouple import config
+from decouple import Csv, config
+from django.core.exceptions import ImproperlyConfigured
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -23,11 +24,21 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 
 # SECURITY WARNING: keep the secret key used in production secret!
 SECRET_KEY = config('SECRET_KEY')
+if not SECRET_KEY.strip():
+    raise ImproperlyConfigured('Configure SECRET_KEY no .env.')
 
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = config('DEBUG', default=False, cast=bool)
 
-ALLOWED_HOSTS = []
+ALLOWED_HOSTS = config('ALLOWED_HOSTS', default='localhost,127.0.0.1,[::1]', cast=Csv())
+CSRF_TRUSTED_ORIGINS = config('CSRF_TRUSTED_ORIGINS', default='', cast=Csv())
+
+SECURE_SSL_REDIRECT = config('DJANGO_SECURE_HTTPS', default=False, cast=bool)
+SESSION_COOKIE_SECURE = SECURE_SSL_REDIRECT
+CSRF_COOKIE_SECURE = SECURE_SSL_REDIRECT
+SECURE_HSTS_SECONDS = config('DJANGO_HSTS_SECONDS', default=0, cast=int)
+if config('DJANGO_TRUST_PROXY_HEADERS', default=False, cast=bool):
+    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
 
 
 # Application definition
@@ -49,6 +60,7 @@ INSTALLED_APPS = [
     'apps.profile',
     'apps.bookings',
     'apps.payments',
+    'apps.email_queue',
 ]
 
 MIDDLEWARE = [
@@ -87,12 +99,23 @@ WSGI_APPLICATION = 'habiteAi.wsgi.application'
 # Database
 # https://docs.djangoproject.com/en/6.1/ref/settings/#databases
 
-DATABASES = {
-    'default': {
+POSTGRES_HOST = config('POSTGRES_HOST', default='').strip()
+if POSTGRES_HOST:
+    database = {
+        'ENGINE': 'django.db.backends.postgresql',
+        'HOST': POSTGRES_HOST,
+        'PORT': config('POSTGRES_PORT', default='5432'),
+        'NAME': config('POSTGRES_DB', default='habiteai'),
+        'USER': config('POSTGRES_USER', default='habiteai'),
+        'PASSWORD': config('POSTGRES_PASSWORD'),
+        'OPTIONS': {'sslmode': config('POSTGRES_SSLMODE', default='prefer')},
+    }
+else:
+    database = {
         'ENGINE': 'django.db.backends.sqlite3',
         'NAME': BASE_DIR / 'db.sqlite3',
     }
-}
+DATABASES = {'default': database}
 
 
 # Authentication
@@ -149,18 +172,61 @@ MEDIA_URL = 'media/'
 MEDIA_ROOT = (os.path.join(BASE_DIR, 'media'))
 
 
+CELERY_BROKER_URL = config('CELERY_BROKER_URL', default='redis://127.0.0.1:6379/0')
+CELERY_BROKER_TRANSPORT_OPTIONS = {'socket_connect_timeout': 3, 'socket_timeout': 3}
+CELERY_TASK_PUBLISH_RETRY_POLICY = {'max_retries': 2, 'interval_start': 0, 'interval_step': 0.2, 'interval_max': 0.5}
+CELERY_TASK_SERIALIZER = 'json'
+CELERY_ACCEPT_CONTENT = ['json']
+CELERY_TIMEZONE = TIME_ZONE
+CELERY_TASK_DEFAULT_QUEUE = 'default'
+CELERY_TASK_ROUTES = {
+    'apps.email_queue.tasks.deliver_email': {'queue': 'emails'},
+    'apps.bookings.tasks.deliver_booking_email': {'queue': 'emails'},
+    'apps.properties.tasks.generate_property_thumbnails': {'queue': 'media'},
+    'apps.payments.tasks.*': {'queue': 'payments'},
+}
+CELERY_BEAT_SCHEDULE = {
+    'booking-emails': {'task': 'apps.bookings.tasks.dispatch_booking_emails', 'schedule': 60.0},
+    'property-thumbnails': {'task': 'apps.properties.tasks.generate_property_thumbnails', 'schedule': 120.0},
+    'split-consent-webhooks': {'task': 'apps.payments.tasks.process_split_consent_events', 'schedule': 60.0},
+    'split-consent-reconciliation': {'task': 'apps.payments.tasks.reconcile_split_consents', 'schedule': 300.0},
+    'booking-payment-reconciliation': {'task': 'apps.payments.tasks.reconcile_booking_charges', 'schedule': 30.0},
+}
+
+
 # Email
-# https://docs.djangoproject.com/en/6.1/topics/email/#topic-email-configuration
+DEFAULT_FROM_EMAIL = config('DEFAULT_FROM_EMAIL', default='webmaster@localhost')
+SMTP_HOST = config('SMTP_HOST', default='').strip()
+
+email_delivery = {'BACKEND': 'django.core.mail.backends.console.EmailBackend'}
+if SMTP_HOST:
+    email_delivery = {
+        'BACKEND': 'django.core.mail.backends.smtp.EmailBackend',
+        'OPTIONS': {
+            'host': SMTP_HOST,
+            'port': config('SMTP_PORT', default=0, cast=int) or None,
+            'username': config('SMTP_USER', default=''),
+            'password': config('SMTP_PASSWORD', default=''),
+            'use_tls': config('SMTP_USE_TLS', default=True, cast=bool),
+            'use_ssl': config('SMTP_USE_SSL', default=False, cast=bool),
+            'timeout': 15,
+        },
+    }
 
 MAILERS = {
-    'default': {
-        'BACKEND': 'django.core.mail.backends.console.EmailBackend',
-    },
+    'default': {'BACKEND': 'apps.email_queue.backends.QueuedEmailBackend'}
+    if config('EMAIL_QUEUE_ENABLED', default=True, cast=bool) else email_delivery,
+    'email_delivery': email_delivery,
 }
 
 
 # Mercado Pago
 MERCADO_PAGO_ACCESS_TOKEN = config('MERCADO_PAGO_ACCESS_TOKEN', default='')
+MERCADO_PAGO_PUBLIC_KEY = config('MERCADO_PAGO_PUBLIC_KEY', default='').strip()
+MERCADO_PAGO_OWNER_USER_ID = config('MERCADO_PAGO_OWNER_USER_ID', default='').strip()
+MERCADO_PAGO_BOOKING_FEE_PERCENT = config('MERCADO_PAGO_BOOKING_FEE_PERCENT', default='').strip()
+BOOKING_PAYMENTS_ENABLED = config('BOOKING_PAYMENTS_ENABLED', default=False, cast=bool)
+MERCADO_PAGO_WEBHOOK_SECRET = config('MERCADO_PAGO_WEBHOOK_SECRET', default='').strip()
 MERCADO_PAGO_SPLIT_CONSENT_TEST_MODE = config(
     'MERCADO_PAGO_SPLIT_CONSENT_TEST_MODE', default=True, cast=bool,
 )

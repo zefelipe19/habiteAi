@@ -1,9 +1,12 @@
 import re
+from datetime import UTC, timedelta
 from uuid import UUID
 
 import requests
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
+from django.utils import timezone
+from django.views.decorators.debug import sensitive_variables
 from mercadopago import SDK
 from mercadopago.config import RequestOptions
 from mercadopago.errors import MPServerError
@@ -21,9 +24,10 @@ class _OrdersHttpClient(HttpClient):
 
 
 class MercadoPagoError(RuntimeError):
-    def __init__(self, message: str, *, status_code: int | None = None):
+    def __init__(self, message: str, *, status_code: int | None = None, method_unavailable: bool = False):
         super().__init__(message)
         self.status_code = status_code
+        self.method_unavailable = method_unavailable
 
 
 class MercadoPagoClient:
@@ -47,10 +51,14 @@ class MercadoPagoClient:
     def list_split_consents(self, *, receiver_id: UUID) -> dict:
         return self._request_split_consent('GET', params={'receiver_id': str(receiver_id)})
 
-    def create_order(self, payload: dict, *, idempotency_key: str) -> dict:
+    @sensitive_variables('payload')
+    def create_order(self, payload: dict, *, idempotency_key: str, device_id: str = '') -> dict:
         """Reuse the same persisted key when retrying an order creation."""
         self._require_idempotency_key(idempotency_key)
-        options = RequestOptions(custom_headers={'x-idempotency-key': idempotency_key})
+        headers = {'x-idempotency-key': idempotency_key}
+        if device_id:
+            headers['x-meli-session-id'] = device_id
+        options = RequestOptions(custom_headers=headers)
         return self._request_order(self._orders.create, payload, request_options=options)
 
     def get_order(self, order_id: str) -> dict:
@@ -58,6 +66,30 @@ class MercadoPagoClient:
             raise ValueError('Identificador de cobrança inválido.')
         return self._request_order(self._orders.get, order_id)
 
+    def find_orders(self, reference: str, *, created_at) -> dict:
+        start = created_at.astimezone(UTC) - timedelta(minutes=5)
+        end = min(timezone.now().astimezone(UTC), start + timedelta(days=1))
+        return self._request_order(self._orders.search, {
+            'external_reference': reference,
+            'begin_date': start.isoformat(timespec='milliseconds').replace('+00:00', 'Z'),
+            'end_date': end.isoformat(timespec='milliseconds').replace('+00:00', 'Z'),
+        })
+
+    def cancel_order(self, order_id: str, *, idempotency_key: str) -> dict:
+        options = RequestOptions(custom_headers={'x-idempotency-key': idempotency_key})
+        return self._request_order(self._orders.cancel, order_id, request_options=options)
+
+    def refund_order(self, order_id: str, *, idempotency_key: str) -> dict:
+        options = RequestOptions(custom_headers={'x-idempotency-key': idempotency_key})
+        return self._request_order(self._orders.refund, order_id, request_options=options)
+
+    def set_split_release(self, order_id: str, *, receiver_id: UUID, date, idempotency_key: str) -> dict:
+        return self._request_json(
+            'PATCH', f'/v1/orders/{order_id}/escrows', idempotency_key=idempotency_key,
+            payload={'order_id': order_id, 'splits': [{'receiver_id': str(receiver_id), 'escrow': {'date': date.isoformat()}}]},
+        )
+
+    @sensitive_variables('value', 'response')
     def _request_order(self, operation, value, *, request_options=None) -> dict:
         try:
             response = operation(value, request_options=request_options)
@@ -67,23 +99,30 @@ class MercadoPagoClient:
             self._check_status(error.status_code)
             raise MercadoPagoError('O Mercado Pago retornou uma resposta inválida.') from None
 
-        self._check_status(response.status_code)
-        return self._require_object(response['response'])
+        result = response['response']
+        self._check_status(response.status_code, result)
+        return self._require_object(result)
 
     def _request_split_consent(self, method, *, payload=None, params=None, idempotency_key=None) -> dict:
+        return self._request_json(
+            method, '/v1/split-consent', payload=payload, params=params, idempotency_key=idempotency_key,
+            test_header=self._split_consent_test_mode,
+        )
+
+    def _request_json(self, method, path, *, payload=None, params=None, idempotency_key=None, test_header=False) -> dict:
         headers = {
             'Authorization': f'Bearer {self._access_token}',
             'Accept': 'application/json',
         }
-        if method == 'POST':
+        if method in ('POST', 'PATCH'):
             self._require_idempotency_key(idempotency_key)
             headers['X-Idempotency-Key'] = idempotency_key
-        if self._split_consent_test_mode:
+        if test_header:
             headers['x-test-token'] = 'true'
 
         try:
             response = requests.request(
-                method, f'{self.BASE_URL}/v1/split-consent', headers=headers, json=payload, params=params,
+                method, f'{self.BASE_URL}{path}', headers=headers, json=payload, params=params,
                 timeout=REQUEST_TIMEOUT, allow_redirects=False,
             )
         except requests.RequestException:
@@ -102,9 +141,17 @@ class MercadoPagoClient:
             raise ValueError('Informe uma chave de idempotência para a operação.')
 
     @staticmethod
-    def _check_status(status_code):
+    def _check_status(status_code, result=None):
         if not 200 <= status_code < 300:
-            raise MercadoPagoError('O Mercado Pago recusou a solicitação.', status_code=status_code) from None
+            errors = result.get('errors') if isinstance(result, dict) else None
+            method_unavailable = isinstance(errors, list) and any(
+                error.get('code') == 'payment_method_not_allowed_for_collector'
+                or (error.get('code') == 'split_validation_error' and error.get('message') == 'invalid payment method type')
+                for error in errors if isinstance(error, dict)
+            )
+            raise MercadoPagoError(
+                'O Mercado Pago recusou a solicitação.', status_code=status_code, method_unavailable=method_unavailable,
+            ) from None
 
     @staticmethod
     def _require_object(result):

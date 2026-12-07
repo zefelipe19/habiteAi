@@ -15,7 +15,8 @@ from django.urls import reverse
 from PIL import Image
 
 from .models import Property, PropertyAddress, PropertyBookingSettings, PropertyImage
-from .services import create_property
+from .services import create_property, delete_property_image
+from .tasks import generate_property_thumbnails
 
 
 def png_upload(filename):
@@ -267,6 +268,31 @@ class PropertyImageTests(TestCase):
         self.property_instance.delete()
 
         self.assertFalse(PropertyImage.objects.filter(pk=image.pk).exists())
+
+    def test_generates_one_webp_for_existing_photo_and_removes_it_with_the_original(self):
+        with BytesIO() as buffer, Image.new('RGB', (1200, 800)) as image:
+            image.save(buffer, format='PNG')
+            upload = SimpleUploadedFile('sala.png', buffer.getvalue(), content_type='image/png')
+        photo = PropertyImage.objects.create(property=self.property_instance, image=upload)
+        self.assertEqual(photo.preview(), photo.image)
+
+        generate_property_thumbnails()
+        generate_property_thumbnails()
+        photo.refresh_from_db()
+        original = self.media_root / photo.image.name
+        thumbnail = self.media_root / photo.thumbnail.name
+
+        self.assertTrue(original.exists())
+        self.assertEqual(photo.preview(), photo.thumbnail)
+        self.assertEqual(list(thumbnail.parent.iterdir()), [thumbnail])
+        with Image.open(thumbnail) as preview:
+            self.assertEqual(preview.format, 'WEBP')
+            self.assertEqual(preview.size, (960, 640))
+
+        with self.captureOnCommitCallbacks(execute=True):
+            delete_property_image(owner=self.property_instance.owner, image_id=photo.pk)
+        self.assertFalse(original.exists())
+        self.assertFalse(thumbnail.exists())
 
 
 class PropertyAddressTests(TestCase):

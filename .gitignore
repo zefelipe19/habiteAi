@@ -225,3 +225,6 @@ __marimo__/
 
 # arquivos de midia
 media/
+
+# Dados persistidos pelo Docker Compose
+/data/

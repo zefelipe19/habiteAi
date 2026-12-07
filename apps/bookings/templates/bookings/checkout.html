@@ -1,0 +1,88 @@
+{% extends 'base.html' %}
+{% load static %}
+
+{% block seo %}<title>Pagamento da reserva | HabiteAi</title>{% endblock seo %}
+
+{% block extra_head %}
+    {{ block.super }}
+    <link rel="stylesheet" href="{% static 'profile/settings.css' %}">
+    {% if can_pay %}
+        <script src="https://sdk.mercadopago.com/js/v2" defer></script>
+        <script src="https://www.mercadopago.com/v2/security.js" view="checkout" defer></script>
+    {% endif %}
+    <script src="{% static 'bookings/checkout.js' %}" defer></script>
+{% endblock extra_head %}
+
+{% block content %}
+    <div class="profile-page">
+        <h1>Pagamento da reserva</h1>
+        {% for message in messages %}
+            <p class="alert theme-primary" role="status">{{ message }}</p>
+        {% endfor %}
+
+        <section class="profile-card mb-3" aria-label="Resumo da reserva">
+            <h2>{{ booking.property.title }}</h2>
+            <p>{{ booking.check_in|date:'d/m/Y' }} a {{ booking.check_out|date:'d/m/Y' }}</p>
+            <p class="mb-0"><strong>Total R$ {{ booking.total_amount|floatformat:'2g' }}</strong></p>
+        </section>
+
+        {% if charge %}
+            <section class="profile-card mb-3" aria-live="polite">
+                <h2>{{ charge.get_status_display }}</h2>
+                {% if charge.status == 'pending' and charge.pix_code and show_pix %}
+                    {% if charge.pix_image %}
+                        <img src="data:image/png;base64,{{ charge.pix_image }}" width="200" height="200" alt="QR Code do Pix">
+                    {% endif %}
+                    <label class="form-label d-block" for="booking-pix-code">Pix Copia e Cola</label>
+                    <input class="form-control" id="booking-pix-code" value="{{ charge.pix_code }}" readonly>
+                    <button class="btn-outline theme-primary mt-2" type="button" data-copy-pix>Copiar código Pix</button>
+                {% elif charge.status == 'pending' and charge.pix_code %}
+                    <p>Aguardando o Mercado Pago confirmar o pagamento ou o vencimento do Pix.</p>
+                {% elif charge.status == 'pending' and charge.challenge_url and payment_window_open %}
+                    <p>Conclua a autenticação do cartão para continuar.</p>
+                    <iframe class="w-100 border-0" height="420" src="{{ charge.challenge_url }}" title="Autenticação do cartão no Mercado Pago"></iframe>
+                {% elif charge.status == 'paid' and booking.status == 'pending' %}
+                    <p class="mb-0">Aguardando confirmação do anfitrião. O valor está em custódia no Mercado Pago.</p>
+                {% elif charge.status == 'paid' and booking.status == 'confirmed' %}
+                    <p class="mb-0">Reserva confirmada.</p>
+                {% elif charge.status == 'paid' and booking.status == 'awaiting_payment' %}
+                    <p class="mb-0">Aguardando a confirmação da custódia no Mercado Pago.</p>
+                {% elif charge.status == 'paid' and booking.status == 'declined' or charge.status == 'paid' and booking.status == 'expired' %}
+                    <p class="mb-0">O reembolso está sendo processado.</p>
+                {% endif %}
+                {% if not can_pay and charge.status != 'failed' and charge.status != 'refunded' %}
+                    <a class="btn-outline theme-primary mt-3" href="{% url 'bookings:checkout' booking.pk %}">Atualizar status</a>
+                {% endif %}
+            </section>
+        {% endif %}
+
+        {% if can_pay %}
+            <section class="profile-card mb-3" aria-labelledby="payment-details-title">
+                <h2 id="payment-details-title">Dados para pagamento</h2>
+                <form class="profile-form" method="post" data-booking-checkout data-public-key="{{ public_key }}">
+                    {% csrf_token %}
+                    {{ form.non_field_errors }}
+                    {% for field in form.visible_fields %}
+                        <div>{{ field.as_field_group }}</div>
+                    {% endfor %}
+                    {% for field in form.hidden_fields %}
+                        {{ field.errors }}
+                        <input type="hidden" name="{{ field.name }}">
+                    {% endfor %}
+                    <fieldset data-card-fields hidden>
+                        <legend>Cartão</legend>
+                        <label>Número do cartão</label><div id="checkout-card-number" class="form-control mb-2"></div>
+                        <label>Validade</label><div id="checkout-card-expiration" class="form-control mb-2"></div>
+                        <label>Código de segurança</label><div id="checkout-card-security" class="form-control"></div>
+                    </fieldset>
+                    <p class="mb-0" data-checkout-status role="status" hidden></p>
+                    <button class="btn-solid theme-accent" type="submit">Gerar Pix</button>
+                </form>
+            </section>
+        {% elif not charge %}
+            <p>{{ booking.get_status_display }}</p>
+        {% endif %}
+
+        <a class="btn-outline theme-primary" href="{% url 'bookings:my_bookings' %}">Voltar para minhas reservas</a>
+    </div>
+{% endblock content %}

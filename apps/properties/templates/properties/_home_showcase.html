@@ -8,7 +8,7 @@
         <div class="home-showcase-media">
             {% for photo in featured_photos %}
                 <figure data-featured-slide x-show="active === {{ forloop.counter0 }}">
-                    <img src="{{ photo.image.url }}" alt="{{ photo.title|default:photo.property.title }}"
+                    <img src="{{ photo.preview.url }}" alt="{{ photo.title|default:photo.property.title }}"
                          {% if forloop.first %}fetchpriority="high"{% else %}loading="lazy"{% endif %} decoding="async">
                     <figcaption>{{ photo.property.title }}</figcaption>
                 </figure>

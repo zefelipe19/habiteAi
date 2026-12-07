@@ -1,8 +1,10 @@
-from datetime import timedelta
+from datetime import datetime, time, timedelta
 from decimal import Decimal
 from urllib.parse import quote
+from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
+from django.core import mail
 from django.core.exceptions import NON_FIELD_ERRORS
 from django.test import Client, TestCase
 from django.urls import reverse
@@ -10,7 +12,8 @@ from django.utils import timezone
 
 from apps.properties.models import Property, PropertyBookingSettings
 
-from .models import Booking
+from .models import Booking, BookingEmail
+from .tasks import deliver_booking_email, dispatch_booking_emails
 
 
 class PropertyBookingRequestTests(TestCase):
@@ -73,6 +76,7 @@ class PropertyBookingRequestTests(TestCase):
         self.assertEqual(booking.nightly_rate, Decimal('149.90'))
         self.assertEqual(booking.currency, 'BRL')
         self.assertGreater(booking.expires_at, timezone.now())
+        self.assertTrue(BookingEmail.objects.filter(booking=booking, kind=BookingEmail.Kind.REQUESTED).exists())
 
     def test_hides_booking_for_the_owner_and_when_requests_are_disabled(self):
         self.client.force_login(self.owner)
@@ -142,6 +146,35 @@ class PropertyBookingRequestTests(TestCase):
     def response_url(self, booking):
         return reverse('property_booking_respond', args=[self.property.pk, booking.pk])
 
+    @patch('apps.bookings.tasks.deliver_booking_email.delay')
+    def test_check_in_reminder_is_sent_once_for_confirmed_booking_on_the_previous_day(self, enqueue):
+        self.guest.email = 'hospede@example.test'
+        self.guest.save(update_fields=['email'])
+        tomorrow = self.today + timedelta(days=1)
+        booking = self.make_booking(status=Booking.Status.CONFIRMED, check_in=tomorrow)
+        self.make_booking(status=Booking.Status.PENDING, check_in=tomorrow)
+        before_nine = timezone.make_aware(datetime.combine(self.today, time(8, 59)))
+        at_nine = before_nine + timedelta(minutes=1)
+
+        with patch('apps.bookings.tasks.timezone.now', return_value=before_nine):
+            dispatch_booking_emails()
+            enqueue.assert_not_called()
+
+        with patch('apps.bookings.tasks.timezone.now', return_value=at_nine):
+            dispatch_booking_emails()
+            job = BookingEmail.objects.get(booking=booking, kind=BookingEmail.Kind.CHECK_IN)
+            enqueue.assert_called_once_with(job.pk)
+            deliver_booking_email(job.pk)
+            deliver_booking_email(job.pk)
+            dispatch_booking_emails()
+            enqueue.assert_called_once()
+
+        email, = mail.outbox
+        self.assertEqual(email.subject, 'Lembrete de check-in')
+        self.assertEqual(email.to, [self.guest.email])
+        job.refresh_from_db()
+        self.assertEqual(job.processed_at, at_nine)
+
     def test_new_request_appears_in_owner_notifications_and_management(self):
         self.client.force_login(self.guest)
         self.assertRedirects(self.client.post(self.url, self.booking_data), self.url)
@@ -199,6 +232,7 @@ class PropertyBookingRequestTests(TestCase):
         self.assertNotContains(response, 'pedido de reserva para responder.')
         booking.refresh_from_db()
         self.assertEqual(booking.status, Booking.Status.CONFIRMED)
+        self.assertTrue(BookingEmail.objects.filter(booking=booking, kind=BookingEmail.Kind.CONFIRMED).exists())
         booking.expires_at = timezone.now() - timedelta(seconds=1)
         booking.save(update_fields=['expires_at'])
 
