@@ -15,8 +15,7 @@ from django.urls import reverse
 from PIL import Image
 
 from .models import Property, PropertyAddress, PropertyBookingSettings, PropertyImage
-from .services import create_property, delete_property_image
-from .tasks import generate_property_thumbnails
+from .services import create_property
 
 
 def png_upload(filename):
@@ -269,31 +268,6 @@ class PropertyImageTests(TestCase):
 
         self.assertFalse(PropertyImage.objects.filter(pk=image.pk).exists())
 
-    def test_generates_one_webp_for_existing_photo_and_removes_it_with_the_original(self):
-        with BytesIO() as buffer, Image.new('RGB', (1200, 800)) as image:
-            image.save(buffer, format='PNG')
-            upload = SimpleUploadedFile('sala.png', buffer.getvalue(), content_type='image/png')
-        photo = PropertyImage.objects.create(property=self.property_instance, image=upload)
-        self.assertEqual(photo.preview(), photo.image)
-
-        generate_property_thumbnails()
-        generate_property_thumbnails()
-        photo.refresh_from_db()
-        original = self.media_root / photo.image.name
-        thumbnail = self.media_root / photo.thumbnail.name
-
-        self.assertTrue(original.exists())
-        self.assertEqual(photo.preview(), photo.thumbnail)
-        self.assertEqual(list(thumbnail.parent.iterdir()), [thumbnail])
-        with Image.open(thumbnail) as preview:
-            self.assertEqual(preview.format, 'WEBP')
-            self.assertEqual(preview.size, (960, 640))
-
-        with self.captureOnCommitCallbacks(execute=True):
-            delete_property_image(owner=self.property_instance.owner, image_id=photo.pk)
-        self.assertFalse(original.exists())
-        self.assertFalse(thumbnail.exists())
-
 
 class PropertyAddressTests(TestCase):
     @classmethod
@@ -424,7 +398,7 @@ class PropertyCreationTests(TestCase):
             follow=True,
         )
 
-        self.assertRedirects(response, reverse('payments:receiving_settings'))
+        self.assertRedirects(response, url)
         self.assertContains(response, 'Imóvel publicado.')
         property_instance = Property.objects.get()
         self.assertEqual(property_instance.owner, self.owner)
@@ -460,22 +434,13 @@ class PropertyCreationTests(TestCase):
         self.assertTrue(response.context['form'].has_error('max_guests', 'min_value'))
         self.assertFalse(Property.objects.exists())
 
-    def test_only_the_first_listing_redirects_to_receiving_settings(self):
-        self.client.force_login(self.owner)
-        url = reverse('property_create')
-        data = {**self.property_data, **self.address_data}
-
-        self.assertRedirects(self.client.post(url, data), reverse('payments:receiving_settings'))
-        self.assertRedirects(self.client.post(url, data), url)
-        self.assertEqual(Property.objects.filter(owner=self.owner).count(), 2)
-
     def test_can_save_draft_with_address_without_photos(self):
         self.client.force_login(self.owner)
         url = reverse('property_create')
 
         response = self.client.post(url, {**self.property_data, **self.address_data})
 
-        self.assertRedirects(response, reverse('payments:receiving_settings'))
+        self.assertRedirects(response, url)
         property_instance = Property.objects.get()
         self.assertEqual(property_instance.address.street, 'Rua Exemplo')
         self.assertIsNone(property_instance.address.latitude)
@@ -501,7 +466,7 @@ class PropertyCreationTests(TestCase):
             'booking-max_nights': '',
         })
 
-        self.assertRedirects(response, reverse('payments:receiving_settings'))
+        self.assertRedirects(response, url)
         self.assertEqual(Property.objects.count(), 1)
         self.assertFalse(PropertyBookingSettings.objects.exists())
 
@@ -515,7 +480,7 @@ class PropertyCreationTests(TestCase):
             'booking-min_nights': '',
         })
 
-        self.assertRedirects(response, reverse('payments:receiving_settings'))
+        self.assertRedirects(response, url)
         booking_settings = Property.objects.get().booking_settings
         self.assertEqual(booking_settings.nightly_rate, Decimal('149.90'))
         self.assertEqual(booking_settings.min_nights, 1)

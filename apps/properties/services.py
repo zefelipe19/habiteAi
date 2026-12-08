@@ -72,15 +72,12 @@ def _save_property_images(property_instance, uploads, stored_images):
 
 
 def _delete_property_image(photo):
-    photo = PropertyImage.objects.select_for_update().get(pk=photo.pk)
-    image_file, thumbnail_file = photo.image, photo.thumbnail
+    image_file = photo.image
     photo.delete()
 
     def delete_unused_file():
         if image_file and not PropertyImage.objects.filter(image=image_file.name).exists():
             image_file.delete(save=False)
-        if thumbnail_file and not PropertyImage.objects.filter(thumbnail=thumbnail_file.name).exists():
-            thumbnail_file.delete(save=False)
 
     transaction.on_commit(delete_unused_file, robust=True)
 
