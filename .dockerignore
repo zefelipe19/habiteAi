@@ -1,0 +1,15 @@
+**
+!requirements.txt
+!manage.py
+!apps/
+!apps/**
+!habiteAi/
+!habiteAi/**
+!templates/
+!templates/**
+!deploy/
+!deploy/start.sh
+!deploy/healthcheck.py
+**/__pycache__/
+**/*.py[cod]
+**/.env*

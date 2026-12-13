@@ -1,0 +1,19 @@
+{$APP_SITE_ADDRESS} {
+	handle_path /static/* {
+		root * /srv/static
+		file_server
+	}
+
+	handle_path /media/* {
+		root * /srv/media
+		header {
+			Content-Security-Policy "default-src 'none'; sandbox"
+			X-Content-Type-Options nosniff
+		}
+		file_server
+	}
+
+	handle {
+		reverse_proxy web:8000
+	}
+}

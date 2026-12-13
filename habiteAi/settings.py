@@ -12,7 +12,7 @@ https://docs.djangoproject.com/en/6.1/ref/settings/
 
 from pathlib import Path
 import os
-from decouple import config
+from decouple import Csv, config
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -27,7 +27,13 @@ SECRET_KEY = config('SECRET_KEY')
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = config('DEBUG', default=False, cast=bool)
 
-ALLOWED_HOSTS = []
+ALLOWED_HOSTS = config('ALLOWED_HOSTS', default='', cast=Csv())
+
+SECURE_SSL_REDIRECT = config('DJANGO_SECURE_HTTPS', default=False, cast=bool)
+SESSION_COOKIE_SECURE = SECURE_SSL_REDIRECT
+CSRF_COOKIE_SECURE = SECURE_SSL_REDIRECT
+if config('DJANGO_TRUST_PROXY_HEADERS', default=False, cast=bool):
+    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
 
 
 # Application definition
@@ -86,12 +92,25 @@ WSGI_APPLICATION = 'habiteAi.wsgi.application'
 # Database
 # https://docs.djangoproject.com/en/6.1/ref/settings/#databases
 
-DATABASES = {
-    'default': {
-        'ENGINE': 'django.db.backends.sqlite3',
-        'NAME': BASE_DIR / 'db.sqlite3',
+POSTGRES_HOST = config('POSTGRES_HOST', default='').strip()
+if POSTGRES_HOST:
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.postgresql',
+            'HOST': POSTGRES_HOST,
+            'PORT': config('POSTGRES_PORT', default=5432, cast=int),
+            'NAME': config('POSTGRES_DB', default='habiteai'),
+            'USER': config('POSTGRES_USER', default='habiteai'),
+            'PASSWORD': config('POSTGRES_PASSWORD'),
+        }
     }
-}
+else:
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.sqlite3',
+            'NAME': config('SQLITE_PATH', default=BASE_DIR / 'db.sqlite3'),
+        }
+    }
 
 
 # Authentication
@@ -151,8 +170,19 @@ MEDIA_ROOT = (os.path.join(BASE_DIR, 'media'))
 # Email
 # https://docs.djangoproject.com/en/6.1/topics/email/#topic-email-configuration
 
-MAILERS = {
-    'default': {
-        'BACKEND': 'django.core.mail.backends.console.EmailBackend',
-    },
-}
+DEFAULT_FROM_EMAIL = config('DEFAULT_FROM_EMAIL', default='webmaster@localhost')
+SMTP_HOST = config('SMTP_HOST', default='').strip()
+MAILERS = {'default': {'BACKEND': 'django.core.mail.backends.console.EmailBackend'}}
+if SMTP_HOST:
+    MAILERS['default'] = {
+        'BACKEND': 'django.core.mail.backends.smtp.EmailBackend',
+        'OPTIONS': {
+            'host': SMTP_HOST,
+            'port': config('SMTP_PORT', default=587, cast=int),
+            'username': config('SMTP_USER', default=''),
+            'password': config('SMTP_PASSWORD', default=''),
+            'use_tls': config('SMTP_USE_TLS', default=True, cast=bool),
+            'use_ssl': config('SMTP_USE_SSL', default=False, cast=bool),
+            'timeout': 15,
+        },
+    }

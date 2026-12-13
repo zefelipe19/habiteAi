@@ -225,3 +225,5 @@ __marimo__/
 
 # arquivos de midia
 media/
+/data/
+/static/
